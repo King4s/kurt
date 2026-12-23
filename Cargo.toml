@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kurt-brain-core",
+    "crates/kurt-api",
+    "crates/kurt-client",
+]
+
+[profile.release]
+strip = true

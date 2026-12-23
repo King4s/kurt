@@ -1,0 +1,65 @@
+// Formally verified HTTP transport error classification & outbox retry policy.
+// Shared between Rust and Python Kurt clients.
+// Kind codes: 0=ok, 1=auth, 2=transient, 3=permanent, 4=timeout, 5=not_configured.
+
+const KIND_OK: u8 = 0;
+const KIND_AUTH: u8 = 1;
+const KIND_TRANSIENT: u8 = 2;
+const KIND_PERMANENT: u8 = 3;
+const KIND_TIMEOUT: u8 = 4;
+const KIND_NOT_CONFIGURED: u8 = 5;
+
+#[total]
+pub fn classify_http_status(status: u16) -> u8
+    ensures { result <= KIND_PERMANENT }
+{
+    if status >= 200 && status <= 299 {
+        return KIND_OK;
+    }
+    if status == 401 || status == 403 {
+        return KIND_AUTH;
+    }
+    if status == 408 || status == 429 || (status >= 500 && status <= 599) {
+        return KIND_TRANSIENT;
+    }
+    KIND_PERMANENT
+}
+
+#[total]
+pub fn is_retryable_kind(kind_code: u8) -> bool
+    ensures { result == (kind_code == KIND_TRANSIENT || kind_code == KIND_TIMEOUT) }
+{
+    kind_code == KIND_TRANSIENT || kind_code == KIND_TIMEOUT
+}
+
+#[total]
+pub fn blocks_outbox_kind(kind_code: u8) -> bool
+    ensures { result == (kind_code == KIND_AUTH || kind_code == KIND_NOT_CONFIGURED) }
+{
+    kind_code == KIND_AUTH || kind_code == KIND_NOT_CONFIGURED
+}
+
+#[total]
+fn test_transport_policy() -> u64 {
+    assert_eq!(classify_http_status(200), KIND_OK);
+    assert_eq!(classify_http_status(204), KIND_OK);
+    assert_eq!(classify_http_status(401), KIND_AUTH);
+    assert_eq!(classify_http_status(403), KIND_AUTH);
+    assert_eq!(classify_http_status(408), KIND_TRANSIENT);
+    assert_eq!(classify_http_status(429), KIND_TRANSIENT);
+    assert_eq!(classify_http_status(503), KIND_TRANSIENT);
+    assert_eq!(classify_http_status(400), KIND_PERMANENT);
+    assert_eq!(classify_http_status(409), KIND_PERMANENT);
+    assert!(is_retryable_kind(KIND_TRANSIENT));
+    assert!(is_retryable_kind(KIND_TIMEOUT));
+    assert!(!is_retryable_kind(KIND_AUTH));
+    assert!(blocks_outbox_kind(KIND_AUTH));
+    assert!(blocks_outbox_kind(KIND_NOT_CONFIGURED));
+    assert!(!blocks_outbox_kind(KIND_TRANSIENT));
+    0
+}
+
+fn main() {
+    let _ = test_transport_policy();
+    println(classify_http_status(503));
+}

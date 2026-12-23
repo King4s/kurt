@@ -1,0 +1,283 @@
+// Formally verified read-only SQL guard for Kurt live_data (replaces live_guard.rs regex logic).
+// Fixes the multi-occurrence bug where an earlier "security" word masked a later "security definer".
+// Zero allocations, O(N * keywords), zero ReDoS, total functions.
+
+const MAX_SQL_LEN: usize = 8192;
+const MIN_ROW_LIMIT: u32 = 1;
+const MAX_ROW_LIMIT: u32 = 1000;
+
+#[total]
+fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+#[total]
+fn is_word_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+#[total]
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    b
+}
+
+#[total]
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+#[total]
+fn match_word_at(sql: &[u8], start: usize, end: usize, pos: usize, kw: &[u8]) -> bool
+    requires { sql.len() <= MAX_SQL_LEN && end <= sql.len() && start <= end && kw.len() <= 32 }
+{
+    if kw.len() == 0 {
+        return false;
+    }
+    if pos < start || pos >= end {
+        return false;
+    }
+    if kw.len() > end - pos {
+        return false;
+    }
+    if pos > start && is_word_char(sql[pos - 1]) {
+        return false;
+    }
+    let after = pos + kw.len();
+    if after < end && is_word_char(sql[after]) {
+        return false;
+    }
+    let mut j: usize = 0;
+    while j < kw.len()
+        invariant { j <= kw.len() && pos < end && kw.len() <= end - pos && end <= sql.len() }
+        decreases { kw.len() - j }
+    {
+        if ascii_lower(sql[pos + j]) != ascii_lower(kw[j]) {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+#[total]
+fn contains_word(sql: &[u8], start: usize, end: usize, kw: &[u8]) -> bool
+    requires { sql.len() <= MAX_SQL_LEN && end <= sql.len() && start <= end && kw.len() <= 32 }
+{
+    let mut pos: usize = start;
+    while pos < end
+        invariant { start <= pos && pos <= end && end <= sql.len() && kw.len() <= 32 }
+        decreases { end - pos }
+    {
+        if match_word_at(sql, start, end, pos, kw) {
+            return true;
+        }
+        pos = pos + 1;
+    }
+    false
+}
+
+#[total]
+fn skip_ws(sql: &[u8], from: usize, end: usize) -> usize
+    requires { sql.len() <= MAX_SQL_LEN && end <= sql.len() && from <= end }
+    ensures { from <= result && result <= end }
+{
+    let mut k: usize = from;
+    while k < end && is_ws(sql[k])
+        invariant { from <= k && k <= end && end <= sql.len() }
+        decreases { end - k }
+    {
+        k = k + 1;
+    }
+    k
+}
+
+#[total]
+fn trim_end_ws(sql: &[u8], start: usize, from_end: usize) -> usize
+    requires { sql.len() <= MAX_SQL_LEN && from_end <= sql.len() && start <= from_end }
+    ensures { start <= result && result <= from_end }
+{
+    let mut e: usize = from_end;
+    while e > start && is_ws(sql[e - 1])
+        invariant { start <= e && e <= from_end && from_end <= sql.len() }
+        decreases { e - start }
+    {
+        e = e - 1;
+    }
+    e
+}
+
+#[total]
+fn match_security_definer_at(sql: &[u8], start: usize, end: usize, pos: usize) -> bool
+    requires { sql.len() <= MAX_SQL_LEN && end <= sql.len() && start <= end }
+{
+    if pos < start || pos >= end || 8 > end - pos {
+        return false;
+    }
+    if !match_word_at(sql, start, end, pos, b"security") {
+        return false;
+    }
+    let ws_start = pos + 8;
+    let k = skip_ws(sql, ws_start, end);
+    if k == ws_start || k >= end {
+        return false;
+    }
+    match_word_at(sql, start, end, k, b"definer")
+}
+
+// Checks for word-bounded `security\s+definer` at ANY position in sql[start..end].
+#[total]
+fn contains_security_definer(sql: &[u8], start: usize, end: usize) -> bool
+    requires { sql.len() <= MAX_SQL_LEN && end <= sql.len() && start <= end }
+{
+    let mut pos: usize = start;
+    while pos < end
+        invariant { start <= pos && pos <= end && end <= sql.len() }
+        decreases { end - pos }
+    {
+        if match_security_definer_at(sql, start, end, pos) {
+            return true;
+        }
+        pos = pos + 1;
+    }
+    false
+}
+
+// Validates read-only SQL bytes.
+// Returns: 0=Ok, 1=Empty, 2=MultipleStatements, 3=MustStartWithSelectOrWith,
+//          10..=32=ForbiddenKeyword (32=security definer).
+#[total]
+pub fn validate_live_sql_bytes(sql: &[u8]) -> u8
+    requires { sql.len() <= MAX_SQL_LEN }
+    ensures { result <= 32 }
+{
+    let start = skip_ws(sql, 0, sql.len());
+    let mut end = trim_end_ws(sql, start, sql.len());
+    if end > start && sql[end - 1] == 59 {
+        end = end - 1;
+    }
+    end = trim_end_ws(sql, start, end);
+    if start >= end {
+        return 1;
+    }
+    let mut i: usize = start;
+    while i < end
+        invariant { start <= i && i <= end && end <= sql.len() }
+        decreases { end - i }
+    {
+        if sql[i] == 59 {
+            return 2;
+        }
+        i = i + 1;
+    }
+    let starts_ok = match_word_at(sql, start, end, start, b"select")
+        || match_word_at(sql, start, end, start, b"with");
+    if !starts_ok {
+        return 3;
+    }
+    if contains_word(sql, start, end, b"insert") { return 10; }
+    if contains_word(sql, start, end, b"update") { return 11; }
+    if contains_word(sql, start, end, b"delete") { return 12; }
+    if contains_word(sql, start, end, b"merge") { return 13; }
+    if contains_word(sql, start, end, b"drop") { return 14; }
+    if contains_word(sql, start, end, b"alter") { return 15; }
+    if contains_word(sql, start, end, b"create") { return 16; }
+    if contains_word(sql, start, end, b"grant") { return 17; }
+    if contains_word(sql, start, end, b"revoke") { return 18; }
+    if contains_word(sql, start, end, b"truncate") { return 19; }
+    if contains_word(sql, start, end, b"copy") { return 20; }
+    if contains_word(sql, start, end, b"vacuum") { return 21; }
+    if contains_word(sql, start, end, b"call") { return 22; }
+    if contains_word(sql, start, end, b"do") { return 23; }
+    if contains_word(sql, start, end, b"set") { return 24; }
+    if contains_word(sql, start, end, b"reset") { return 25; }
+    if contains_word(sql, start, end, b"listen") { return 26; }
+    if contains_word(sql, start, end, b"notify") { return 27; }
+    if contains_word(sql, start, end, b"refresh") { return 28; }
+    if contains_word(sql, start, end, b"lock") { return 29; }
+    if contains_word(sql, start, end, b"set_config") { return 30; }
+    if contains_word(sql, start, end, b"pg_terminate_backend") { return 31; }
+    if contains_word(sql, start, end, b"pg_cancel_backend") { return 31; }
+    if contains_security_definer(sql, start, end) { return 32; }
+    0
+}
+
+#[total]
+fn match_limit_at(sql: &[u8], n: usize, pos: usize) -> bool
+    requires { sql.len() <= MAX_SQL_LEN && n == sql.len() }
+{
+    if pos >= n || 5 > n - pos {
+        return false;
+    }
+    if !match_word_at(sql, 0, n, pos, b"limit") {
+        return false;
+    }
+    let ws_start = pos + 5;
+    let k = skip_ws(sql, ws_start, n);
+    if k == ws_start || k >= n {
+        return false;
+    }
+    is_digit(sql[k])
+}
+
+// Detects word-bounded `limit\s+\d+` (case-insensitive).
+#[total]
+pub fn has_limit_clause_bytes(sql: &[u8]) -> bool
+    requires { sql.len() <= MAX_SQL_LEN }
+{
+    let n = sql.len();
+    let mut pos: usize = 0;
+    while pos < n
+        invariant { pos <= n && n == sql.len() && sql.len() <= MAX_SQL_LEN }
+        decreases { n - pos }
+    {
+        if match_limit_at(sql, n, pos) {
+            return true;
+        }
+        pos = pos + 1;
+    }
+    false
+}
+
+#[total]
+pub fn clamp_row_limit(requested: u32) -> u32
+    ensures { MIN_ROW_LIMIT <= result && result <= MAX_ROW_LIMIT }
+{
+    if requested < MIN_ROW_LIMIT {
+        return MIN_ROW_LIMIT;
+    }
+    if requested > MAX_ROW_LIMIT {
+        return MAX_ROW_LIMIT;
+    }
+    requested
+}
+
+#[total]
+fn test_sql_guard() -> u64 {
+    assert_eq!(validate_live_sql_bytes(b"SELECT 1"), 0);
+    assert_eq!(validate_live_sql_bytes(b"  with x as (select 1) select * from x ; "), 0);
+    assert_eq!(validate_live_sql_bytes(b"   "), 1);
+    assert_eq!(validate_live_sql_bytes(b"SELECT 1; SELECT 2"), 2);
+    assert_eq!(validate_live_sql_bytes(b"SHOW TABLES"), 3);
+    assert_eq!(validate_live_sql_bytes(b"with x as (insert into t values (1) returning *) select * from x"), 10);
+    assert_eq!(validate_live_sql_bytes(b"select created_at, updated_at from users"), 0);
+    assert_eq!(validate_live_sql_bytes(b"select pg_terminate_backend(1)"), 31);
+    assert_eq!(validate_live_sql_bytes(b"select 1 from f() security definer"), 32);
+    assert_eq!(validate_live_sql_bytes(b"SELECT 'security' AS a FROM f() security definer"), 32);
+    assert!(has_limit_clause_bytes(b"select * from t limit 5"));
+    assert!(!has_limit_clause_bytes(b"select * from t"));
+    assert_eq!(clamp_row_limit(0), 1);
+    assert_eq!(clamp_row_limit(100), 100);
+    assert_eq!(clamp_row_limit(99999), 1000);
+    0
+}
+
+fn main() {
+    let _ = test_sql_guard();
+    println(validate_live_sql_bytes(b"SELECT 'security' AS a FROM f() security definer"));
+}

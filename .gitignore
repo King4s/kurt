@@ -1,0 +1,14 @@
+/target
+**/.fang-cache
+.env
+*.env
+!.env.example
+*.bak*
+*.so
+*.dll
+*.dylib
+*.exe
+*.rlib
+*.pyc
+__pycache__/
+.pytest_cache/

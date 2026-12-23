@@ -1,0 +1,178 @@
+// Formally verified deterministic Kurt pre-turn recall gate, context budget clamp,
+// and fact freshness bucketing. Zero ReDoS, bounded O(N * keywords), total functions.
+
+const MAX_TEXT_LEN: usize = 8192;
+const MIN_CONTEXT_CHARS: usize = 256;
+const MAX_CONTEXT_CHARS: usize = 4000;
+
+#[total]
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    b
+}
+
+// Case-insensitive ASCII substring match, O(haystack * needle), strictly bounded, zero ReDoS.
+#[total]
+pub fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool
+    requires { haystack.len() <= MAX_TEXT_LEN && needle.len() <= 64 }
+{
+    if needle.len() == 0 {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let max_start: usize = haystack.len() - needle.len();
+    let mut i: usize = 0;
+    while i <= max_start
+        invariant { i <= max_start + 1 && max_start == haystack.len() - needle.len() && haystack.len() <= MAX_TEXT_LEN && needle.len() <= 64 }
+        decreases { max_start + 1 - i }
+    {
+        let mut j: usize = 0;
+        let mut matched: bool = true;
+        while j < needle.len()
+            invariant { j <= needle.len() && i <= max_start && max_start == haystack.len() - needle.len() }
+            decreases { needle.len() - j }
+        {
+            if ascii_lower(haystack[i + j]) != ascii_lower(needle[j]) {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if matched {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+// Generic engineering, infrastructure, and knowledge-base recall hints.
+#[total]
+pub fn has_domain_hint(text: &[u8]) -> bool
+    requires { text.len() <= MAX_TEXT_LEN }
+{
+    contains_ci(text, b"how does")
+        || contains_ci(text, b"where is")
+        || contains_ci(text, b"why did")
+        || contains_ci(text, b"status")
+        || contains_ci(text, b"server")
+        || contains_ci(text, b"docker")
+        || contains_ci(text, b"auth")
+        || contains_ci(text, b"mail")
+        || contains_ci(text, b"smtp")
+        || contains_ci(text, b"database")
+        || contains_ci(text, b"backup")
+        || contains_ci(text, b"port")
+        || contains_ci(text, b"config")
+        || contains_ci(text, b"hook")
+        || contains_ci(text, b"mcp")
+        || contains_ci(text, b"deploy")
+        || contains_ci(text, b"architecture")
+        || contains_ci(text, b"decision")
+        || contains_ci(text, b"fact store")
+        || contains_ci(text, b"kurt")
+}
+
+// Decides whether Kurt context should be auto-injected before an LLM turn.
+// Returns: 0=Skip, 1=FactsOnly, 2=FactsAndSearch.
+#[total]
+pub fn should_inject_kurt(
+    msg: &[u8],
+    is_first_turn: bool,
+    secs_since_last: u64,
+    cooldown_secs: u64,
+    skip_profile: bool,
+) -> u8
+    requires { msg.len() <= MAX_TEXT_LEN }
+    ensures { result <= 2 }
+{
+    if skip_profile {
+        return 0;
+    }
+    if msg.len() < 8 {
+        return 0;
+    }
+    let hinted = has_domain_hint(msg);
+    if hinted {
+        if is_first_turn || secs_since_last >= cooldown_secs {
+            return 2;
+        }
+        return 1;
+    }
+    if !is_first_turn && secs_since_last < cooldown_secs {
+        return 0;
+    }
+    if is_first_turn && msg.len() >= 24 {
+        return 1;
+    }
+    0
+}
+
+#[total]
+pub fn clamp_context_budget(requested_chars: usize) -> usize
+    ensures { MIN_CONTEXT_CHARS <= result && result <= MAX_CONTEXT_CHARS }
+{
+    if requested_chars < MIN_CONTEXT_CHARS {
+        return MIN_CONTEXT_CHARS;
+    }
+    if requested_chars > MAX_CONTEXT_CHARS {
+        return MAX_CONTEXT_CHARS;
+    }
+    requested_chars
+}
+
+// Buckets fact age into freshness tiers.
+// Returns: 0=Fresh, 1=Aging (>half), 2=Stale (>threshold), 3=CriticalStale (>2x threshold).
+#[total]
+pub fn fact_freshness_bucket(age_days: u32, stale_threshold_days: u32) -> u8
+    requires { stale_threshold_days >= 2 && stale_threshold_days <= 3650 }
+    ensures { result <= 3 }
+{
+    let crit: u64 = (stale_threshold_days as u64) * 2;
+    let age: u64 = age_days as u64;
+    if age > crit {
+        return 3;
+    }
+    if age > (stale_threshold_days as u64) {
+        return 2;
+    }
+    if age > ((stale_threshold_days / 2) as u64) {
+        return 1;
+    }
+    0
+}
+
+#[total]
+fn test_gate() -> u64 {
+    assert!(contains_ci(b"How does Deploy work?", b"deploy"));
+    assert!(!contains_ci(b"hello world", b"database"));
+    assert!(has_domain_hint(b"check docker status"));
+    assert!(!has_domain_hint(b"good morning"));
+
+    assert_eq!(should_inject_kurt(b"hi", true, 999, 60, false), 0);
+    assert_eq!(should_inject_kurt(b"how does auth deploy?", true, 0, 60, true), 0);
+    assert_eq!(should_inject_kurt(b"how does auth deploy?", true, 0, 60, false), 2);
+    assert_eq!(should_inject_kurt(b"how does auth deploy?", false, 10, 60, false), 1);
+    assert_eq!(should_inject_kurt(b"how does auth deploy?", false, 120, 60, false), 2);
+    assert_eq!(should_inject_kurt(b"good morning friend", false, 10, 60, false), 0);
+    assert_eq!(should_inject_kurt(b"can you summarize this long note", true, 0, 60, false), 1);
+
+    assert_eq!(clamp_context_budget(50), 256);
+    assert_eq!(clamp_context_budget(2200), 2200);
+    assert_eq!(clamp_context_budget(99999), 4000);
+
+    assert_eq!(fact_freshness_bucket(5, 30), 0);
+    assert_eq!(fact_freshness_bucket(20, 30), 1);
+    assert_eq!(fact_freshness_bucket(35, 30), 2);
+    assert_eq!(fact_freshness_bucket(75, 30), 3);
+    0
+}
+
+fn main() {
+    let _ = test_gate();
+    println(should_inject_kurt(b"how does auth deploy?", true, 0, 60, false));
+}

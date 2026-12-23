@@ -1,0 +1,18 @@
+[package]
+name = "kurt-client"
+version = "0.1.0"
+edition = "2021"
+description = "Unified CLI, stdio MCP server, and pre-LLM shell hook for Kurt."
+license = "Apache-2.0"
+
+[[bin]]
+name = "kurt"
+path = "src/main.rs"
+
+[lib]
+name = "kurt_client"
+path = "src/lib.rs"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = { version = "1", features = ["preserve_order"] }

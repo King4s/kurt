@@ -1,0 +1,114 @@
+// Formally verified shared path & scope prefix validator for kurt-api and kurt-client.
+// Prevents absolute-path leaks, `..` traversal, control-byte injection, and prefix confusion.
+
+const MAX_PATH_BUF: usize = 4096;
+const MAX_NOTE_PATH_LEN: usize = 512;
+
+#[total]
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    b
+}
+
+// Validates a relative note path for `kurt write` / `POST /api/agent/write`.
+// Returns: 0=Ok, 1=Empty, 2=Absolute, 3=NotNested, 4=DotDotTraversal, 5=BadChar, 6=TooLong.
+#[total]
+pub fn validate_relative_note_path(path: &[u8]) -> u8
+    requires { path.len() <= MAX_PATH_BUF }
+    ensures { result <= 6 }
+{
+    let n = path.len();
+    if n == 0 {
+        return 1;
+    }
+    if n > MAX_NOTE_PATH_LEN {
+        return 6;
+    }
+    if path[0] == 47 {
+        return 2;
+    }
+    let mut i: usize = 0;
+    let mut has_slash: bool = false;
+    let mut seg_start: usize = 0;
+    while i < n
+        invariant { i <= n && seg_start <= i && n <= MAX_NOTE_PATH_LEN }
+        decreases { n - i }
+    {
+        let b = path[i];
+        if b == 92 || b < 32 || b == 127 {
+            return 5;
+        }
+        if b == 47 {
+            let seg_len = i - seg_start;
+            if seg_len == 2 && path[seg_start] == 46 && path[seg_start + 1] == 46 {
+                return 4;
+            }
+            if seg_len == 0 && i == 0 {
+                return 2;
+            }
+            has_slash = true;
+            seg_start = i + 1;
+        }
+        i = i + 1;
+    }
+    let last_len = n - seg_start;
+    if last_len == 2 && path[seg_start] == 46 && path[seg_start + 1] == 46 {
+        return 4;
+    }
+    if !has_slash || last_len == 0 {
+        return 3;
+    }
+    0
+}
+
+// Case-insensitive ASCII prefix match on exact directory segment boundary.
+// True iff prefix is non-empty and (path == prefix || path starts with prefix + '/').
+#[total]
+pub fn path_matches_scope_prefix(path: &[u8], prefix: &[u8]) -> bool
+    requires { path.len() <= MAX_PATH_BUF && prefix.len() <= MAX_PATH_BUF }
+{
+    let pn = path.len();
+    let xn = prefix.len();
+    if xn == 0 || pn < xn {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < xn
+        invariant { i <= xn && xn <= pn && pn <= MAX_PATH_BUF }
+        decreases { xn - i }
+    {
+        if ascii_lower(path[i]) != ascii_lower(prefix[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    if pn == xn {
+        return true;
+    }
+    let sep = path[xn];
+    sep == 47
+}
+
+#[total]
+fn test_path_scope() -> u64 {
+    assert_eq!(validate_relative_note_path(b"my-project/docs/foo.md"), 0);
+    assert_eq!(validate_relative_note_path(b""), 1);
+    assert_eq!(validate_relative_note_path(b"/etc/passwd"), 2);
+    assert_eq!(validate_relative_note_path(b"flat.md"), 3);
+    assert_eq!(validate_relative_note_path(b"my-project/../secret.md"), 4);
+    assert_eq!(validate_relative_note_path(b"my-project/.."), 4);
+    assert_eq!(validate_relative_note_path(b"my-project\\bad.md"), 5);
+    assert_eq!(validate_relative_note_path(b"my-project/"), 3);
+    assert!(path_matches_scope_prefix(b"my-project/docs/a.md", b"my-project"));
+    assert!(path_matches_scope_prefix(b"my-project", b"My-Project"));
+    assert!(!path_matches_scope_prefix(b"my-project-extra/a.md", b"my-project"));
+    assert!(!path_matches_scope_prefix(b"foo.md", b""));
+    0
+}
+
+fn main() {
+    let _ = test_path_scope();
+    println(validate_relative_note_path(b"my-project/docs/foo.md"));
+}

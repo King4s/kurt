@@ -1,0 +1,13 @@
+[package]
+name = "kurt-brain-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure domain rules for Kurt as shared project memory: scope policy, evidence, idempotent capture, supersession, bounded recall."
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
