@@ -264,7 +264,7 @@ use super::*;
         // strip the .md files from both commits -> no ingest trigger
         p["commits"][0]["added"] = serde_json::json!([]);
         p["commits"][0]["modified"] = serde_json::json!(["src/app.js"]);
-        assert!(parse_push(&p).unwrap().touches_md == false);
+        assert!(!parse_push(&p).unwrap().touches_md);
     }
 
     // -- laengde-caps mod facts-tabellens CHECK-constraints -------------------

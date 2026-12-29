@@ -15,14 +15,14 @@ fang/                5 formally verified `#[total]` Fang kernels + SHA-256 proof
 skill/               Agent-agnostic `SKILL.md` for using Kurt via MCP or CLI
 ```
 
-## Formally Verified Fang Kernels (`336/336` VCs)
+## Formally Verified Fang Kernels (`337/337` VCs)
 
-Every kernel in `fang/` consists of `#[total]` functions proved overflow-free and ReDoS-free with `fang 2026.12.23+2144`:
+Every kernel in `fang/` consists of `#[total]` functions proved overflow-free and ReDoS-free with `fang 2026.12.29+1123`:
 
 | Module | VCs | Purpose |
 | --- | ---: | --- |
 | `fang/kurt_brain_kernel.fg` | 72 | Owner-only private scope isolation, capture validation, verified status promotion, idempotency keys, optimistic supersession, bounded recall, overflow-safe exponential backoff |
-| `fang/kurt_gate.fg` | 72 | Bounded case-insensitive hint matching, deterministic pre-LLM recall gate, context budget clamp, fact freshness bucketing |
+| `fang/kurt_gate.fg` | 73 | Bounded case-insensitive hint matching, deterministic pre-LLM recall gate, context budget clamp, fact freshness bucketing |
 | `fang/kurt_sql_guard.fg` | 139 | Read-only SQL validator (blocks mutations, multi-statements, and `security definer` at any offset), `LIMIT` detection, row-limit clamping |
 | `fang/kurt_path_scope.fg` | 47 | Relative note path validator (blocks absolute paths, `..` traversal, control chars, backslashes) and segment-boundary scope prefix matching |
 | `fang/kurt_transport_policy.fg` | 6 | HTTP status classification, retryability, and outbox-blocking policy (for Rust/Python clients) |

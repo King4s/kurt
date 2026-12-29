@@ -26,12 +26,10 @@ mod query_log;
 mod curator;
 mod forge_hook;
 mod brain;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod fang_sql_guard;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod fang_path_scope;
-#[allow(dead_code)]
-mod _lg { pub use crate::live_guard::*; }
 
 use auth::{AgentAuth, AgentContext};
 use axum::{
@@ -108,7 +106,7 @@ pub(crate) async fn call_deepseek(st: &AppState, system: &str, user: &str) -> Re
 
 // semanticRank — batches of 10, asks the model for a {"ranking":[...]} order.
 // Best-effort: on any error the batch keeps keyword order (matches Node fallback).
-async fn semantic_rank<'a>(st: &AppState, query: &str, hits: Vec<scope::SearchHit>) -> Vec<scope::SearchHit> {
+async fn semantic_rank(st: &AppState, query: &str, hits: Vec<scope::SearchHit>) -> Vec<scope::SearchHit> {
     if st.cfg.disable_semantic_ranking || hits.is_empty() {
         return hits;
     }
@@ -140,10 +138,7 @@ async fn semantic_rank<'a>(st: &AppState, query: &str, hits: Vec<scope::SearchHi
             query,
             texts.join("\n\n---\n\n")
         );
-        let ranked_order: Option<Vec<usize>> = match call_deepseek_ranker(st, &prompt).await {
-            Ok(order) => Some(order),
-            Err(_) => None,
-        };
+        let ranked_order: Option<Vec<usize>> = call_deepseek_ranker(st, &prompt).await.ok();
         match ranked_order {
             Some(order) => {
                 let mut taken = vec![false; batch.len()];
@@ -581,7 +576,7 @@ pub(crate) fn pg_row_to_json(row: &sqlx::postgres::PgRow) -> Value {
                 .try_get::<Option<Vec<String>>, _>(name)
                 .ok()
                 .flatten()
-                .map(|v| Value::from(v))
+                .map(Value::from)
                 .unwrap_or(Value::Null),
             _ => row.try_get::<Option<String>, _>(name).ok().flatten().map(Value::from).unwrap_or(Value::Null),
         };

@@ -56,7 +56,7 @@ fn parse_heading(line: &str) -> Option<(usize, String)> {
     while hashes < bytes.len() && bytes[hashes] == b'#' {
         hashes += 1;
     }
-    if hashes < 1 || hashes > 3 || hashes >= bytes.len() {
+    if !(1..=3).contains(&hashes) || hashes >= bytes.len() {
         return None;
     }
     // require at least one whitespace (\s+) after the hashes
@@ -212,7 +212,7 @@ pub fn extract_tags(source_path: &str, content: &str) -> Vec<String> {
     let t = content.to_lowercase();
     // Preserve insertion order (Set in JS keeps insertion order).
     let mut tags: Vec<String> = Vec::new();
-    let mut add = |tags: &mut Vec<String>, tag: &str| {
+    let add = |tags: &mut Vec<String>, tag: &str| {
         if !tags.iter().any(|x| x == tag) {
             tags.push(tag.to_string());
         }

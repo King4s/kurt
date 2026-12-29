@@ -37,6 +37,7 @@ pub struct MdConfig {
     pub roots: Vec<String>,
     pub root_base: String,
     pub write_root: String,
+    #[allow(dead_code)]
     pub base_path: String,
 }
 impl MdConfig {
@@ -163,7 +164,7 @@ fn parse_inline_tags(text: &str) -> Vec<String> {
 fn auto_tags_from_path(rel: &str) -> Vec<String> {
     let l = rel.to_lowercase();
     let mut tags = vec![];
-    let mut add = |t: &str, tags: &mut Vec<String>| {
+    let add = |t: &str, tags: &mut Vec<String>| {
         if !tags.iter().any(|x| x == t) {
             tags.push(t.to_string());
         }
@@ -337,7 +338,7 @@ fn extract_headings(full_text: &str) -> Vec<Value> {
     for (i, line) in full_text.split('\n').enumerate() {
         let l = line.trim_end_matches('\r');
         let hashes = l.chars().take_while(|c| *c == '#').count();
-        if hashes >= 1 && hashes <= 4 {
+        if (1..=4).contains(&hashes) {
             let after = &l[hashes..];
             if after.starts_with(' ') || after.starts_with('\t') {
                 out.push(json!({ "level": hashes, "text": after.trim().to_string(), "line": i + 1 }));
@@ -505,7 +506,9 @@ pub async fn headings(State(st): State<AppState>, headers: HeaderMap, Query(q): 
 
 mod write;
 pub use write::{collect_ingest_md, create, delete, read_chunk_pub, update};
-pub(self) use write::{ensure_within, extract_frontmatter_block, is_ingest_skip_dir, parse_skip_abs, slugify};
+#[cfg(test)]
+use write::{ensure_within, extract_frontmatter_block, parse_skip_abs, slugify};
+use write::is_ingest_skip_dir;
 
 #[cfg(test)]
 mod tests;

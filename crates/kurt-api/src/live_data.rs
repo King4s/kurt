@@ -84,9 +84,11 @@ pub fn sources_for_request<F: Fn(&str) -> bool>(is_admin: bool, can_access: F) -
         .collect()
 }
 
+type TableCache = HashMap<String, (Instant, Vec<String>)>;
+
 // lazy read-only pools + table catalog cache
 static POOLS: Mutex<Option<HashMap<String, PgPool>>> = Mutex::new(None);
-static TABLE_CACHE: Mutex<Option<HashMap<String, (Instant, Vec<String>)>>> = Mutex::new(None);
+static TABLE_CACHE: Mutex<Option<TableCache>> = Mutex::new(None);
 
 async fn pool_for(name: &str) -> Result<PgPool, String> {
     {
@@ -152,7 +154,7 @@ async fn columns_for_tables(name: &str, table_names: &[String]) -> Vec<Value> {
     if table_names.is_empty() {
         return vec![];
     }
-    let bare: Vec<String> = table_names.iter().map(|t| t.split('.').last().unwrap_or(t).to_string()).collect();
+    let bare: Vec<String> = table_names.iter().map(|t| t.split('.').next_back().unwrap_or(t).to_string()).collect();
     let pool = match pool_for(name).await {
         Ok(p) => p,
         Err(_) => return vec![],

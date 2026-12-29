@@ -6,7 +6,7 @@
 //! and mounted in `kurt-api` unchanged.
 
 pub mod capture;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 pub mod fang_kernel;
 pub mod policy;
 pub mod principal;

@@ -1,9 +1,9 @@
 //! Core client library for `kurt`: config, API calls, path validation, and optional review.
 
 pub mod alias;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 pub mod fang_gate;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 pub mod fang_path_scope;
 pub mod hook;
 pub mod http;
@@ -139,8 +139,8 @@ impl Kurt {
 
     fn call(&self, need: Need, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let _ = need; // admin-nøglen dækker begge klasser; Need dokumenterer kravet
-        let url = if path.starts_with("md:") {
-            format!("{}{}", self.md, &path[3..])
+        let url = if let Some(rest) = path.strip_prefix("md:") {
+            format!("{}{}", self.md, rest)
         } else {
             format!("{}{}", self.api, path)
         };
@@ -189,9 +189,14 @@ impl Kurt {
         self.call(Need::Read, "POST", "/query", Some(b))
     }
 
-    pub fn search(&self, query: &str, project: &str, limit: Option<i64>) -> Result<Value, String> {
-        let mut b = json!({ "query": query, "project": project });
-        if let Some(l) = limit { b["limit"] = json!(l); }
+    pub fn search(&self, query: &str, project: Option<&str>, limit: Option<i64>) -> Result<Value, String> {
+        let mut b = json!({ "query": query });
+        if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
+            b["project"] = json!(p);
+        }
+        if let Some(l) = limit {
+            b["limit"] = json!(l);
+        }
         self.call(Need::Read, "POST", "/knowledge/search", Some(b))
     }
 
@@ -324,7 +329,7 @@ impl Kurt {
             content.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim_start_matches('#').trim().to_string()
         } else { description.to_string() };
         if q.is_empty() { return Vec::new() }
-        let Ok(found) = self.search(&q, project, Some(12)) else { return Vec::new() };
+        let Ok(found) = self.search(&q, Some(project), Some(12)) else { return Vec::new() };
         // Saml chunks pr. note, i soegeraekkefoelge, hoejst 5 noter og 2.000 tegn pr. note.
         let mut gamle: Vec<(String, String)> = Vec::new();
         for r in found.get("results").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -332,7 +337,7 @@ impl Kurt {
             let tekst = r.get("chunk_text").and_then(Value::as_str).unwrap_or("");
             if sti.is_empty() || sti == own_path { continue; }
             match gamle.iter_mut().find(|(s, _)| *s == sti) {
-                Some((_, t)) => { if t.chars().count() < 2_000 { t.push_str("\n"); t.push_str(tekst); } }
+                Some((_, t)) => { if t.chars().count() < 2_000 { t.push('\n'); t.push_str(tekst); } }
                 None => { if gamle.len() < 5 { gamle.push((sti, tekst.to_string())); } }
             }
         }
@@ -381,7 +386,7 @@ impl Kurt {
     /// uopdageligt".
     fn verify_retrievable(&self, path: &str, project: &str) -> Option<String> {
         let stem = PathBuf::from(path).file_stem()?.to_string_lossy().to_string();
-        let found = self.search(&stem, project, Some(20)).ok()?;
+        let found = self.search(&stem, Some(project), Some(20)).ok()?;
         let hit = found
             .get("results")?
             .as_array()?

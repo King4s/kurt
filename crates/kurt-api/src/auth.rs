@@ -28,6 +28,7 @@ fn split_keys(v: &str) -> Vec<String> {
 pub struct AgentContext {
     pub digest: String,
     pub is_admin: bool,
+    #[allow(dead_code)]
     pub dashboard_session: bool,
 }
 

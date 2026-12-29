@@ -48,7 +48,7 @@ fn valid_verified_against(v: &str) -> bool {
         None => (v, None),
     };
     matches!(kind, "file" | "container" | "db" | "api" | "manual")
-        && detail.map_or(true, |d| !d.is_empty())
+        && detail.is_none_or(|d| !d.is_empty())
 }
 
 // pub(crate): forge_hook.rs builds one directly (webhook facts bypass HTTP).

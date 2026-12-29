@@ -11,6 +11,7 @@ use crate::AppState;
 /// Matcher CHECK-constrainten i 0005 (question 1..4000 tegn).
 const MAX_LOGGED_QUESTION_CHARS: usize = 4000;
 
+#[allow(clippy::too_many_arguments)]
 pub fn log_query(
     st: &AppState,
     endpoint: &'static str,

@@ -35,6 +35,7 @@ pub struct Config {
     pub admin_keys: String,
     pub key_projects_json: String,
     // Read-only live database augmentation
+    #[allow(dead_code)]
     pub live_data_enabled: bool,
     /// Forgejo/Gitea webhook HMAC secret (`KURT_FORGE_WEBHOOK_SECRET`).
     pub forge_webhook_secret: String,

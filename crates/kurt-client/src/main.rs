@@ -46,10 +46,7 @@ impl Backend for KurtBackend {
                         .map(normalize_project_alias)
                         .filter(|p| !p.is_empty())
                         .or_else(|| infer_project(q));
-                    match proj {
-                        Some(p) => self.kurt.search(q, &p, lim).map(|v| pretty(&v)),
-                        None => self.kurt.query(q, None, lim.map(|n| n.clamp(1, 24))).map(|v| pretty(&v)),
-                    }
+                    self.kurt.search(q, proj.as_deref(), lim).map(|v| pretty(&v))
                 }
                 None => Err("kurt_search: 'query' is required".into()),
             },
@@ -170,17 +167,14 @@ fn main() {
                 .map(|p| normalize_project_alias(&p))
                 .filter(|p| !p.is_empty())
                 .or_else(|| infer_project(&q));
-            match proj {
-                Some(p) => emit(kurt.search(&q, &p, lim)),
-                None => emit(kurt.query(&q, None, lim.map(|n| n.clamp(1, 24)))),
-            }
+            emit(kurt.search(&q, proj.as_deref(), lim))
         }
         "session" => {
             let sub = args.get(1).cloned().unwrap_or_else(|| usage());
             let sid = flag(&args, "--session-id").unwrap_or_else(|| usage());
             match sub.as_str() {
                 "start" => emit(kurt.session_start(&sid,
-                    &flag(&args, "--project").unwrap_or_else(|| usage()),
+                    &normalize_project_alias(&flag(&args, "--project").unwrap_or_else(|| usage())),
                     &flag(&args, "--tool").unwrap_or_else(|| "agent".into()))),
                 "end" => emit(kurt.session_end(&sid, flag(&args, "--summary").as_deref())),
                 _ => usage(),
@@ -213,7 +207,7 @@ fn main() {
         }
         "delete" => emit(kurt.delete(&flag(&args, "--path").unwrap_or_else(|| usage()))),
         "review" => {
-            let project = flag(&args, "--project").unwrap_or_else(|| usage());
+            let project = normalize_project_alias(&flag(&args, "--project").unwrap_or_else(|| usage()));
             let mut content = String::new();
             if std::io::Read::read_to_string(&mut std::io::stdin(), &mut content).is_err() || content.trim().is_empty() {
                 eprintln!("kurt: content is read from stdin and was empty");

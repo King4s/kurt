@@ -246,12 +246,6 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
     }
     let project_raw = body.get("project").and_then(|v| v.as_str()).unwrap_or("");
     let canonical = canonical_project_name(&st.cfg, project_raw);
-    if canonical.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "project is required");
-    }
-    if !st.auth.can_access_project(&st.cfg, &ctx, &canonical) {
-        return err(StatusCode::FORBIDDEN, "API key is not authorized for this project");
-    }
     let tags: Vec<String> = body
         .get("tags")
         .and_then(|v| v.as_array())
@@ -262,12 +256,24 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
     let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
     let offset = body.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
-    // hybridSearchForProject: project set -> resolve_scope
-    let scope = match scope::resolve_scope(&st.pool, &st.cfg, &canonical, tags).await {
-        Ok(s) => s,
-        Err(e) => {
-            let status = if e.code == "KURT_DB" { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_REQUEST };
-            return (status, Json(json!({ "error": e.message, "code": e.code }))).into_response();
+    let scope = if canonical.is_empty() {
+        match scope::resolve_all_scopes(&st.pool, &st.cfg, tags, st.auth.project_names_for(&ctx)).await {
+            Ok(s) => s,
+            Err(e) => {
+                let status = if e.code == "KURT_DB" { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_REQUEST };
+                return (status, Json(json!({ "error": e.message, "code": e.code }))).into_response();
+            }
+        }
+    } else {
+        if !st.auth.can_access_project(&st.cfg, &ctx, &canonical) {
+            return err(StatusCode::FORBIDDEN, "API key is not authorized for this project");
+        }
+        match scope::resolve_scope(&st.pool, &st.cfg, &canonical, tags).await {
+            Ok(s) => s,
+            Err(e) => {
+                let status = if e.code == "KURT_DB" { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_REQUEST };
+                return (status, Json(json!({ "error": e.message, "code": e.code }))).into_response();
+            }
         }
     };
 

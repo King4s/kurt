@@ -46,8 +46,8 @@ pub async fn upsert_project(st: &AppState, input: &Value, update_metadata: bool)
     let name = canonical_project_name(&st.cfg, &raw_name);
     let can_update = update_metadata && raw_name == name;
 
-    let (mut description, mut proj_path, mut tags, mut repo_url, mut host, mut stack, mut notes,
-         mut reusable_modules, mut public_urls, mut last_commit, mut remote_url);
+    let (description, mut proj_path, tags, repo_url, host, stack, notes,
+         reusable_modules, public_urls, last_commit, remote_url);
     if can_update {
         description = s(input, "description");
         proj_path = s(input, "path");

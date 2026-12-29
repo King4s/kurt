@@ -9,6 +9,7 @@ use sha1::{Digest, Sha1};
 use sqlx::PgPool;
 
 pub struct Document {
+    #[allow(dead_code)]
     pub source_path: String,
     pub content: String,
     pub content_hash: String,
@@ -54,6 +55,7 @@ pub fn document_for_content(source_path: &str, content: &str) -> Option<Document
 
 pub struct IngestResult {
     pub indexed: i64,
+    #[allow(dead_code)]
     pub source_path: String,
 }
 

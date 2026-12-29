@@ -187,7 +187,7 @@ pub(crate) fn commit_touches_md(commit: &Value) -> bool {
         commit
             .get(*key)
             .and_then(|v| v.as_array())
-            .map_or(false, |paths| {
+            .is_some_and(|paths| {
                 paths.iter().filter_map(|p| p.as_str()).any(is_md_path)
             })
     })
@@ -241,7 +241,7 @@ pub(crate) fn parse_push(payload: &Value) -> Option<PushInfo> {
                 .and_then(|v| v.as_str())
         })
         .unwrap_or("");
-    let touches_md = commits.map_or(false, |cs| cs.iter().any(commit_touches_md));
+    let touches_md = commits.is_some_and(|cs| cs.iter().any(commit_touches_md));
     Some(PushInfo {
         repo,
         branch,
@@ -303,7 +303,7 @@ pub(crate) fn parse_merged_pr(payload: &Value) -> Option<MergedPr> {
         .chars()
         .take(200)
         .collect();
-    let merged_by = if pr.get("merged_by").map_or(false, |v| !v.is_null()) {
+    let merged_by = if pr.get("merged_by").is_some_and(|v| !v.is_null()) {
         user_name(pr.get("merged_by"))
     } else {
         user_name(payload.get("sender"))
@@ -366,7 +366,7 @@ pub(crate) fn parse_published_release(payload: &Value) -> Option<ReleaseInfo> {
         .chars()
         .take(200)
         .collect();
-    let publisher = if rel.get("author").map_or(false, |v| !v.is_null()) {
+    let publisher = if rel.get("author").is_some_and(|v| !v.is_null()) {
         user_name(rel.get("author"))
     } else {
         user_name(payload.get("sender"))
@@ -497,7 +497,7 @@ fn repository_in_allowed_org(payload: &Value, allowed_org: &str) -> bool {
             .or_else(|| owner.get("login"))
             .and_then(|v| v.as_str())
     });
-    nested_owner.map_or(true, |owner| owner.eq_ignore_ascii_case(allowed_org))
+    nested_owner.is_none_or(|owner| owner.eq_ignore_ascii_case(allowed_org))
 }
 
 fn normalized_delivery_id(headers: &HeaderMap) -> Result<String, Response> {
