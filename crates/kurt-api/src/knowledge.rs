@@ -269,6 +269,7 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
         .unwrap_or_default();
     let category = body.get("category").and_then(|v| v.as_str()).unwrap_or("");
     let language = body.get("language").and_then(|v| v.as_str()).unwrap_or("");
+    let fast = body.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
     let (limit, offset, sql_limit) = clamp_search_window(
         body.get("limit").and_then(|v| v.as_u64()),
         body.get("offset").and_then(|v| v.as_u64()),
@@ -334,7 +335,9 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
     // cross-encoder, 15 for the batched DeepSeek path as before);
     // hybrid = kw*0.3 + sem*0.7, re-sort ranked block; append rest
     let top_n = if embed::local_rerank_enabled() { 20 } else { 15 };
-    let sem_scores = {
+    let sem_scores = if fast {
+        HashMap::new()
+    } else {
         let top: Vec<&Cand> = cands.iter().take(top_n).collect();
         semantic_scores(&st, query.trim(), &top).await
     };

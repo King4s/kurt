@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_TIMEOUT_MS: u64 = 1200;
+const DEFAULT_TIMEOUT_MS: u64 = 1500;
 const MIN_TIMEOUT_MS: u64 = 100;
 const MAX_TIMEOUT_MS: u64 = 10_000;
 
@@ -137,7 +137,7 @@ fn build_search_body(mode: u8, query: &str, project: Option<&str>) -> Option<Val
     if mode != 2 {
         return None;
     }
-    let mut sb = json!({ "query": query, "limit": 3 });
+    let mut sb = json!({ "query": query, "limit": 3, "fast": true });
     if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
         sb["project"] = json!(p);
     }
