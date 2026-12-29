@@ -161,3 +161,25 @@ fn session_start_normalizes_project_alias() {
     assert_eq!(reqs[0].0, "/api/agent/sessions/start");
     assert_eq!(reqs[0].1["project"], "Orchard Team");
 }
+
+#[test]
+fn mcp_malformed_json_emits_parse_error() {
+    let stub = start_stub(0);
+    let mut child = kurt_cmd(&stub, "{}")
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn kurt mcp serve");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{{not-valid-json").unwrap();
+    }
+    let out = child.wait_with_output().expect("wait kurt mcp serve");
+    assert!(out.status.success());
+    let resp: Value = serde_json::from_slice(&out.stdout).expect("json error response");
+    assert_eq!(resp["error"]["code"], -32700);
+    assert_eq!(resp["id"], Value::Null);
+}

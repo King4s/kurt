@@ -1,7 +1,7 @@
 //! Agent `pre_llm_call` shell hook handler (`kurt hook-context`).
 //!
 //! Runs `/facts`, `/brain/recall`, and `/knowledge/search` concurrently via
-//! `std::thread::scope` under a strict 1,200 ms fail-open per-call timeout.
+//! `std::thread::scope` under a strict fail-open per-call timeout.
 
 use crate::alias::{
     clamp_context_budget, infer_project, is_skipped_profile, normalize_project_alias,
@@ -13,12 +13,56 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const HOOK_TIMEOUT: Duration = Duration::from_millis(1200);
-const HOOK_COOLDOWN_SECS: u64 = 90;
+const DEFAULT_TIMEOUT_MS: u64 = 1200;
+const MIN_TIMEOUT_MS: u64 = 100;
+const MAX_TIMEOUT_MS: u64 = 10_000;
+
+const DEFAULT_COOLDOWN_SECS: u64 = 90;
+const MAX_COOLDOWN_SECS: u64 = 3600;
+
 const DEFAULT_CONTEXT_BUDGET: usize = 2200;
 
+fn parse_bounded_u64(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
+    raw.and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(min, max))
+        .unwrap_or(default)
+}
+
+pub(crate) fn hook_timeout_from_env() -> Duration {
+    let raw = std::env::var("KURT_HOOK_TIMEOUT_MS").ok();
+    Duration::from_millis(parse_bounded_u64(
+        raw.as_deref(),
+        DEFAULT_TIMEOUT_MS,
+        MIN_TIMEOUT_MS,
+        MAX_TIMEOUT_MS,
+    ))
+}
+
+pub(crate) fn hook_cooldown_from_env() -> u64 {
+    let raw = std::env::var("KURT_HOOK_COOLDOWN_SECS").ok();
+    parse_bounded_u64(raw.as_deref(), DEFAULT_COOLDOWN_SECS, 0, MAX_COOLDOWN_SECS)
+}
+
+pub(crate) fn hook_budget_from_env() -> usize {
+    let raw = std::env::var("KURT_HOOK_BUDGET").ok();
+    let requested = raw
+        .as_deref()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_CONTEXT_BUDGET);
+    clamp_context_budget(requested)
+}
+
+fn current_user() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "user".to_string())
+}
+
 fn state_dir() -> PathBuf {
-    std::env::temp_dir().join("kurt-hook-state")
+    std::env::temp_dir().join(format!("kurt-hook-state-{}", sanitize_key(&current_user())))
 }
 
 fn now_secs() -> u64 {
@@ -87,6 +131,17 @@ fn profile_project(profile: &str) -> Option<String> {
         .ok()
         .map(|s| normalize_project_alias(&s))
         .filter(|s| !s.is_empty())
+}
+
+fn build_search_body(mode: u8, query: &str, project: Option<&str>) -> Option<Value> {
+    if mode != 2 {
+        return None;
+    }
+    let mut sb = json!({ "query": query, "limit": 3 });
+    if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
+        sb["project"] = json!(p);
+    }
+    Some(sb)
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -184,12 +239,16 @@ pub fn run_hook_context(kurt: &Kurt) -> Option<String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let timeout = hook_timeout_from_env();
+    let cooldown = hook_cooldown_from_env();
+    let budget = hook_budget_from_env();
+
     let now = now_secs();
     let last = read_last_ts(profile, session_id);
     let secs_since_last = now.saturating_sub(last);
     let skip = is_skipped_profile(profile);
 
-    let mode = should_inject_kurt(msg, is_first_turn, secs_since_last, HOOK_COOLDOWN_SECS, skip);
+    let mode = should_inject_kurt(msg, is_first_turn, secs_since_last, cooldown, skip);
     if mode == 0 {
         return None;
     }
@@ -203,19 +262,13 @@ pub fn run_hook_context(kurt: &Kurt) -> Option<String> {
         fb["project"] = json!(p);
     }
     let rb = json!({ "query": q_facts, "max_items": 3, "max_chars": 800 });
-    let search_body = if mode == 2 {
-        project
-            .as_deref()
-            .map(|p| json!({ "query": q_search, "project": p, "limit": 3 }))
-    } else {
-        None
-    };
+    let search_body = build_search_body(mode, &q_search, project.as_deref());
 
     let (facts_res, brain_res, search_res) = std::thread::scope(|s| {
-        let fh = s.spawn(|| kurt.post_with_timeout("/facts", fb, HOOK_TIMEOUT));
-        let bh = s.spawn(|| kurt.post_with_timeout("/brain/recall", rb, HOOK_TIMEOUT));
+        let fh = s.spawn(|| kurt.post_with_timeout("/facts", fb, timeout));
+        let bh = s.spawn(|| kurt.post_with_timeout("/brain/recall", rb, timeout));
         let sh = s.spawn(|| {
-            search_body.map(|sb| kurt.post_with_timeout("/knowledge/search", sb, HOOK_TIMEOUT))
+            search_body.map(|sb| kurt.post_with_timeout("/knowledge/search", sb, timeout))
         });
         (fh.join().ok(), bh.join().ok(), sh.join().ok().flatten())
     });
@@ -251,11 +304,44 @@ pub fn run_hook_context(kurt: &Kurt) -> Option<String> {
 
     write_last_ts(profile, session_id, now);
 
-    let budget = clamp_context_budget(DEFAULT_CONTEXT_BUDGET);
     let mut body = format!("{header}\n\n{}", sections.join("\n\n"));
     if body.chars().count() > budget {
         body = body.chars().take(budget.saturating_sub(3)).collect();
         body.push_str("...");
     }
     Some(json!({ "context": body }).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bounded_u64_clamps_and_falls_back() {
+        assert_eq!(parse_bounded_u64(None, 1200, 100, 10_000), 1200);
+        assert_eq!(parse_bounded_u64(Some("bad"), 1200, 100, 10_000), 1200);
+        assert_eq!(parse_bounded_u64(Some("10"), 1200, 100, 10_000), 100);
+        assert_eq!(parse_bounded_u64(Some("99999"), 1200, 100, 10_000), 10_000);
+        assert_eq!(parse_bounded_u64(Some("2500"), 1200, 100, 10_000), 2500);
+    }
+
+    #[test]
+    fn search_body_supports_projectless_cross_project_mode() {
+        assert!(build_search_body(1, "hello", None).is_none());
+
+        let cross = build_search_body(2, "docker backup", None).expect("mode 2 body");
+        assert_eq!(cross["query"], "docker backup");
+        assert_eq!(cross["limit"], 3);
+        assert!(cross.get("project").is_none());
+
+        let scoped = build_search_body(2, "docker backup", Some("my-app")).expect("mode 2 body");
+        assert_eq!(scoped["project"], "my-app");
+    }
+
+    #[test]
+    fn state_dir_is_scoped_to_user() {
+        let dir = state_dir();
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("kurt-hook-state-"));
+    }
 }

@@ -35,12 +35,12 @@ pub fn resolve_config_path() -> PathBuf {
     PathBuf::from("/etc/kurt/kurt.toml")
 }
 
-/// Hvilken nøgleklasse en operation kræver. Kalderen vælger aldrig selv.
+/// Which API key class an operation requires.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Need {
-    /// Læsning: en projekt-scoped nøgle er nok (admin virker også).
+    /// Read operations: a project-scoped key is sufficient (admin also works).
     Read,
-    /// Skrivning og md-index: kræver AGENT_ADMIN_API_KEYS, ellers 403.
+    /// Write and md-index operations: requires an admin API key (otherwise 403).
     Admin,
 }
 
@@ -102,7 +102,7 @@ pub(crate) fn read_section(section: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Tilfoej API-stien hvis kalderen kun gav en base-URL.
+/// Appends the API path suffix if the caller provided only a base URL.
 fn normalize(url: String, suffix: &str) -> String {
     let trimmed = url.trim_end_matches('/').to_string();
     if trimmed.ends_with(suffix) { trimmed } else { format!("{trimmed}{suffix}") }
@@ -115,8 +115,6 @@ fn cfg_get(cfg: &[(String, String)], key: &str) -> Option<String> {
 impl Kurt {
     pub fn new() -> Result<Self, String> {
         let cfg = read_config();
-        // KURT_URL/MD_INDEX_URL er navnene mcp-hub'en saetter; KURT_API_URL er
-        // vores eget. Begge accepteres, saa binaeren er drop-in i hub'en.
         let api = std::env::var("KURT_API_URL")
             .ok()
             .or_else(|| std::env::var("KURT_URL").ok())
@@ -128,9 +126,6 @@ impl Kurt {
             .filter(|v| !v.is_empty())
             .or_else(|| cfg_get(&cfg, "md_index_url"))
             .unwrap_or_else(|| DEFAULT_MD.to_string());
-        // mcp-hub'en sender BASE-URL'er uden sti (den gamle Node-shim satte selv
-        // "/api/agent" og "/md-index/api" paa). Vores config indeholder den fulde
-        // sti. Begge former accepteres, saa binaeren er drop-in begge steder.
         let api = normalize(api, "/api/agent");
         let md = normalize(md, "/md-index/api");
         let admin_key = resolve_admin_key(&cfg)?;
@@ -138,7 +133,7 @@ impl Kurt {
     }
 
     fn call(&self, need: Need, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        let _ = need; // admin-nøglen dækker begge klasser; Need dokumenterer kravet
+        let _ = need;
         let url = if let Some(rest) = path.strip_prefix("md:") {
             format!("{}{}", self.md, rest)
         } else {
@@ -154,12 +149,12 @@ impl Kurt {
             Some(Duration::from_secs(60)),
         )?;
         if resp.status == 403 {
-            return Err("403 — operationen kraever en administrativ agent-noegle".into());
+            return Err("403 — operation requires an admin API key".into());
         }
         if !(200..300).contains(&resp.status) {
             return Err(format!("HTTP {} — {}", resp.status, resp.text.chars().take(300).collect::<String>()));
         }
-        serde_json::from_str(&resp.text).map_err(|e| format!("ugyldigt JSON-svar: {e}"))
+        serde_json::from_str(&resp.text).map_err(|e| format!("invalid JSON response: {e}"))
     }
 
     pub fn post_with_timeout(&self, path: &str, body: Value, timeout: Duration) -> Result<Value, String> {
@@ -175,7 +170,7 @@ impl Kurt {
         if !(200..300).contains(&resp.status) {
             return Err(format!("HTTP {}", resp.status));
         }
-        serde_json::from_str(&resp.text).map_err(|e| format!("ugyldigt JSON-svar: {e}"))
+        serde_json::from_str(&resp.text).map_err(|e| format!("invalid JSON response: {e}"))
     }
 
     pub fn health(&self) -> Result<Value, String> { self.call(Need::Read, "GET", "/health", None) }
@@ -185,7 +180,6 @@ impl Kurt {
         let mut b = json!({ "question": question });
         if let Some(p) = project { b["project"] = json!(p); }
         if let Some(m) = max_files { b["max_files"] = json!(m); }
-        // POST /api/agent/query (semantisk soegning); /context er GET-only -> POST gav 405
         self.call(Need::Read, "POST", "/query", Some(b))
     }
 
@@ -208,9 +202,6 @@ impl Kurt {
         include_invalidated: bool,
         limit: Option<i64>,
     ) -> Result<Value, String> {
-        // Forward ALLE parametre som API'et forstaar. Tidligere blev query,
-        // include_invalidated og limit droppet — saa var superseded/invaliderede
-        // fakta uopnaaelige via vaerktoejet selv om skemaet lovede dem (data-tab).
         let mut b = json!({});
         if let Some(s) = subject { b["subject"] = json!(s); }
         if let Some(p) = project { b["project"] = json!(p); }
@@ -228,8 +219,6 @@ impl Kurt {
         self.call(Need::Admin, "GET", &format!("md:/view?path={}", urlencode(path)), None)
     }
 
-    /// Sessions-bogfoering (agent_sessions). Bruges af hook-scriptene, saa de
-    /// ikke skal slaa noegler op med `docker exec` som foer.
     pub fn session_start(&self, session_id: &str, project: &str, tool: &str) -> Result<Value, String> {
         self.call(Need::Read, "POST", "/sessions/start",
             Some(json!({ "session_id": session_id, "project": project, "tool_name": tool })))
@@ -245,9 +234,7 @@ impl Kurt {
         self.call(Need::Admin, "GET", &format!("md:/list?q={}", urlencode(q)), None)
     }
 
-    /// Skriv en note. Dette er stedet hvor `kurt` adskiller sig fra alt der kom før:
-    /// stien forhaandstjekkes, og efter skrivningen efterproeves det at noten
-    /// faktisk kan hentes af soegningen.
+    /// Writes a note after path validation, dry-run scope check, and post-write retrievability check.
     pub fn write(&self, path: &str, content: &str, project: &str, description: &str, tags: Vec<String>)
         -> Result<(Value, Option<String>), String>
     {
@@ -258,11 +245,6 @@ impl Kurt {
             "path": path, "content": content, "project": project,
             "description": description, "tags": tags
         });
-        // Toerkoersel foerst: serveren siger om stien er inden for projektets
-        // soegescope, UDEN at skrive. Er den ikke, naegter vi -- en note der ikke
-        // kan findes igen, er vaerre end ingen note. En gammel server uden
-        // dry_run skriver bare; det ses paa at svaret mangler "dry_run", og saa
-        // er noten allerede skrevet og vi skriver ikke igen.
         let mut probe = body.clone();
         probe["dry_run"] = json!(true);
         let pre = self.call(Need::Admin, "POST", "/write", Some(probe))?;
@@ -270,36 +252,27 @@ impl Kurt {
             return Ok((pre, self.verify_retrievable(path, project)));
         }
         if let Some(w) = pre.get("warning").and_then(Value::as_str) {
-            return Err(format!("afvist, intet skrevet — {w}"));
+            return Err(format!("rejected, nothing written — {w}"));
         }
         let res = self.call(Need::Admin, "POST", "/write", Some(body))?;
         Ok((res, self.verify_retrievable(path, project)))
     }
 
-    /// Slet en note (fil + indeks) via POST /delete. Bruges til at rydde op efter
-    /// fejlskrivninger; serveren nægter stier uden for write_root.
+    /// Deletes a note (file + index) via POST /delete. Server refuses paths outside write_root.
     pub fn delete(&self, path: &str) -> Result<Value, String> {
         self.call(Need::Admin, "POST", "/delete", Some(json!({ "path": path })))
     }
 
-    /// Jev laeser noten igennem FOER den skrives, og siger hvad en laeser om et halvt
-    /// aar vil savne. Tre spoergsmaal i ét kald (docs: spekulativ fan-out):
-    ///   metode   -- staar der hvordan/hvornaar tallene er fundet, saa de kan koeres igen?
-    ///   tilstand -- paastaar noten en NUVAERENDE tilstand der kan aendre sig, uden dato?
-    ///              (den slags hoerer i `kurt observe`/facts med gyldighedsperiode)
-    ///   projekt  -- hvilket registreret projekt handler den om? (fanger forkert --project)
-    /// Advarsler, aldrig blokering: Jev kan ikke afgoere om noten er SAND, kun om den
-    /// baerer sin egen kontrol. Uden noegle (KURT_JEV_API_KEY / jev_api_key) sker intet.
+    /// Optional advisory review before writing (requires `KURT_JEV_API_KEY` or `jev_api_key`).
     pub fn jev_review(&self, content: &str, project: &str) -> Vec<String> {
         let Some(jev) = jev_cfg() else { return Vec::new() };
         let names: Vec<String> = self.projects().ok()
             .and_then(|v| v.get("projects").and_then(Value::as_array).map(|a| a.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(String::from).collect()))
             .unwrap_or_default();
-        // 32k-loftet er state + laengste spoergsmaal; 20.000 tegn er rigeligt til at doemme en note.
-        let uddrag: String = content.chars().take(20_000).collect();
+        let excerpt: String = content.chars().take(20_000).collect();
         let body = json!({
             "model": jev.model,
-            "state": { "note": uddrag, "projekt_opgivet": project },
+            "state": { "note": excerpt, "project_given": project },
             "questions": jev_review_questions(&names),
         });
         let resp = http::request(
@@ -310,19 +283,12 @@ impl Kurt {
         match resp {
             Ok(r) if (200..300).contains(&r.status) => serde_json::from_str::<Value>(&r.text)
                 .map(|v| jev_review_parse(&v, project)).unwrap_or_default(),
-            Ok(r) => vec![format!("Jev-gennemsyn sprang over: HTTP {} fra {}", r.status, jev.url)],
-            Err(e) => vec![format!("Jev-gennemsyn sprang over: {e}")],
+            Ok(r) => vec![format!("Review skipped: HTTP {} from {}", r.status, jev.url)],
+            Err(e) => vec![format!("Review skipped: {e}")],
         }
     }
-    /// Modsigelsestjek: findes der allerede noter om samme emne, og siger den nye
-    /// noget andet? Det er det vaern der mangler mod raadnende noter -- den gamle
-    /// bliver aldrig rettet, fordi ingen ser at den er blevet forkert.
-    ///
-    /// Soeger paa beskrivelsen (ellers foerste linje), tager op til 5 andre noter
-    /// (chunk-tekst samlet pr. note), og stiller én Noul pr. gammel note i ÉT kald:
-    /// state er den nye note plus de gamle; spoergsmaal `mod{i}` peger paa `gamle[i]`.
-    /// Advarsel ved P >= 0,8. Aldrig blokering. Egen sti udelades (en opdatering
-    /// modsiger naturligvis sin forrige udgave).
+
+    /// Optional contradiction check against up to 5 related notes before writing.
     pub fn jev_contradictions(&self, content: &str, project: &str, description: &str, own_path: &str) -> Vec<String> {
         let Some(jev) = jev_cfg() else { return Vec::new() };
         let q = if description.trim().is_empty() {
@@ -330,23 +296,25 @@ impl Kurt {
         } else { description.to_string() };
         if q.is_empty() { return Vec::new() }
         let Ok(found) = self.search(&q, Some(project), Some(12)) else { return Vec::new() };
-        // Saml chunks pr. note, i soegeraekkefoelge, hoejst 5 noter og 2.000 tegn pr. note.
-        let mut gamle: Vec<(String, String)> = Vec::new();
+        let mut existing: Vec<(String, String)> = Vec::new();
         for r in found.get("results").and_then(Value::as_array).cloned().unwrap_or_default() {
-            let sti = r.pointer("/document/source_path").and_then(Value::as_str).unwrap_or("").to_string();
-            let tekst = r.get("chunk_text").and_then(Value::as_str).unwrap_or("");
-            if sti.is_empty() || sti == own_path { continue; }
-            match gamle.iter_mut().find(|(s, _)| *s == sti) {
-                Some((_, t)) => { if t.chars().count() < 2_000 { t.push('\n'); t.push_str(tekst); } }
-                None => { if gamle.len() < 5 { gamle.push((sti, tekst.to_string())); } }
+            let path = r.pointer("/document/source_path").and_then(Value::as_str).unwrap_or("").to_string();
+            let text = r.get("chunk_text").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() || path == own_path { continue; }
+            match existing.iter_mut().find(|(s, _)| *s == path) {
+                Some((_, t)) => { if t.chars().count() < 2_000 { t.push('\n'); t.push_str(text); } }
+                None => { if existing.len() < 5 { existing.push((path, text.to_string())); } }
             }
         }
-        if gamle.is_empty() { return Vec::new() }
-        let ny: String = content.chars().take(6_000).collect();
+        if existing.is_empty() { return Vec::new() }
+        let new_note: String = content.chars().take(6_000).collect();
         let body = json!({
             "model": jev.model,
-            "state": { "ny": ny, "gamle": gamle.iter().map(|(s, t)| json!({ "sti": s, "tekst": t.chars().take(2_000).collect::<String>() })).collect::<Vec<_>>() },
-            "questions": jev_contradiction_questions(gamle.len()),
+            "state": {
+                "new_note": new_note,
+                "existing": existing.iter().map(|(s, t)| json!({ "path": s, "text": t.chars().take(2_000).collect::<String>() })).collect::<Vec<_>>()
+            },
+            "questions": jev_contradiction_questions(existing.len()),
         });
         let resp = http::request(
             &self.client, "POST", &jev.url,
@@ -355,35 +323,29 @@ impl Kurt {
         );
         match resp {
             Ok(r) if (200..300).contains(&r.status) => serde_json::from_str::<Value>(&r.text)
-                .map(|v| jev_contradiction_parse(&v, &gamle.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>())).unwrap_or_default(),
-            Ok(r) => vec![format!("Jev-modsigelsestjek sprang over: HTTP {}", r.status)],
-            Err(e) => vec![format!("Jev-modsigelsestjek sprang over: {e}")],
+                .map(|v| jev_contradiction_parse(&v, &existing.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>())).unwrap_or_default(),
+            Ok(r) => vec![format!("Contradiction check skipped: HTTP {}", r.status)],
+            Err(e) => vec![format!("Contradiction check skipped: {e}")],
         }
     }
 
-    /// Foerste segment af stien skal svare til noget der allerede findes i korpus.
-    /// Er der ingen dokumenter under praefikset, er noten efter al sandsynlighed
-    /// uden for projektets scope og vil blive usynlig for soegningen.
     fn precheck_path(&self, path: &str) -> Result<Option<String>, String> {
         if path.len() > 4096 {
-            return Ok(Some(format!("kurt: afvist — \"{path}\" er for lang (>4096 bytes).")));
+            return Ok(Some(format!("rejected — \"{path}\" is too long (>4096 bytes).")));
         }
         match fang_path_scope::validate_relative_note_path(path.as_bytes()) {
             0 => Ok(None),
-            1 => Ok(Some("kurt: afvist — stien er tom.".into())),
-            2 => Ok(Some(format!("kurt: afvist — \"{path}\" skal vaere relativ (maa ikke starte med \"/\")."))),
+            1 => Ok(Some("rejected — path is empty.".into())),
+            2 => Ok(Some(format!("rejected — \"{path}\" must be relative (cannot start with \"/\")."))),
             3 => Ok(Some(format!(
-                "kurt: afvist — \"{path}\" skal vaere nestet (mindst ét \"/\"), relativt til KURT_WRITE_ROOT."
+                "rejected — \"{path}\" must be nested (at least one \"/\") relative to KURT_WRITE_ROOT."
             ))),
-            4 => Ok(Some(format!("kurt: afvist — \"{path}\" maa ikke indeholde \"..\"."))),
-            5 => Ok(Some(format!("kurt: afvist — \"{path}\" indeholder ugyldige tegn (backslash/kontroltegn)."))),
-            _ => Ok(Some(format!("kurt: afvist — \"{path}\" overstiger 512 bytes."))),
+            4 => Ok(Some(format!("rejected — \"{path}\" cannot contain \"..\"."))),
+            5 => Ok(Some(format!("rejected — \"{path}\" contains invalid characters (backslash/control bytes)."))),
+            _ => Ok(Some(format!("rejected — \"{path}\" exceeds 512 bytes."))),
         }
     }
 
-    /// Slaa noten op efter skrivning. Returnerer en advarselstekst hvis den ikke
-    /// kan findes — praecis den fejlklasse der tidligere gav "skrevet, indekseret,
-    /// uopdageligt".
     fn verify_retrievable(&self, path: &str, project: &str) -> Option<String> {
         let stem = PathBuf::from(path).file_stem()?.to_string_lossy().to_string();
         let found = self.search(&stem, Some(project), Some(20)).ok()?;
@@ -407,8 +369,6 @@ impl Kurt {
 
 struct JevCfg { url: String, key: String, model: String }
 
-/// Jev-opsaetning: env KURT_JEV_* (fallback TYPESAFE_API_KEY), ellers jev_* i kurt.toml.
-/// Ingen noegle = gennemsynet er slaaet fra.
 fn jev_cfg() -> Option<JevCfg> {
     let cfg = read_config();
     let env = |n: &str| std::env::var(n).ok().filter(|v| !v.trim().is_empty());
@@ -420,77 +380,84 @@ fn jev_cfg() -> Option<JevCfg> {
     })
 }
 
-/// Spoergsmaalene til Jev. Ordlyd er praecis med vilje: Jev laeser bogstaveligt.
-pub fn jev_review_questions(projekter: &[String]) -> Value {
-    let mut kandidater = serde_json::Map::new();
-    for p in projekter {
-        kandidater.insert(p.clone(), Value::Null);
+pub fn jev_review_questions(projects: &[String]) -> Value {
+    let mut candidates = serde_json::Map::new();
+    for p in projects {
+        candidates.insert(p.clone(), Value::Null);
     }
-    kandidater.insert("ingen".into(), json!("Noten handler ikke om et af de naevnte projekter"));
+    candidates.insert("none".into(), json!("The note does not match any listed project"));
     json!({
-        "metode": { "type": "noul",
-            "instructions": "Angiver `note` for sine tal og paastande HVORDAN og HVORNAAR de er fundet: en dato, en kilde (database, log, journal, git, maaling) og helst kommandoen eller forespoergslen, saa en laeser kan koere det igen?",
-            "criteria": { "true": "Der staar fx 'maalt 2026-09-20 paa prod med SELECT ...', 'journalen viser ...', 'git log ...' ved paastandene.",
-                          "false": "Tal og paastande staar uden dato, kilde eller metode, saa de kun kan tros paa." } },
-        "tilstand": { "type": "noul",
-            "instructions": "Paastaar `note` noget om et systems NUVAERENDE tilstand, som kan aendre sig over tid -- fx hvilken commit en branch staar paa, hvad der koerer lige nu, hvilken version der er deployet, hvem der har adgang -- formuleret som en varig sandhed uden dato eller gyldighedsperiode?",
-            "criteria": { "true": "Fx 'main er db60f9f', 'containeren koerer 1.13', 'agenten har ingen noegle' uden 'pr. <dato>'.",
-                          "false": "Tilstande er dateret ('pr. 2026-09-20 ...') eller noten indeholder kun maalinger, beslutninger og metode." } },
-        "projekt": { "type": "choice",
-            "instructions": "Hvilket af de registrerede projekter handler `note` om? `projekt_opgivet` er det kalderen selv skrev; doem ud fra indholdet, ikke det.",
-            "criteria": kandidater }
+        "method": {
+            "type": "noul",
+            "instructions": "Does `note` state HOW and WHEN its measurements and claims were obtained (a date, source, and command/query so a reader can reproduce them)?",
+            "criteria": {
+                "true": "Includes concrete dates, sources, or commands alongside claims.",
+                "false": "Numbers or claims are stated without date, source, or verification method."
+            }
+        },
+        "state": {
+            "type": "noul",
+            "instructions": "Does `note` assert a mutable current system state (deployed version, running commit, access grant) phrased as a timeless fact without a date or validity window?",
+            "criteria": {
+                "true": "e.g. 'main is db60f9f' or 'container runs 1.13' without 'as of <date>'.",
+                "false": "States are dated ('as of 2026-01-15 ...') or note only covers measurements/decisions/methods."
+            }
+        },
+        "project": {
+            "type": "choice",
+            "instructions": "Which registered project does `note` describe? Judge by content rather than `project_given`.",
+            "criteria": candidates
+        }
     })
 }
 
-/// Én Noul pr. gammel note. Ordlyden skelner "siger noget andet" fra "siger noget nyt":
-/// en tilfoejelse er ikke en modsigelse, og Jev laeser bogstaveligt.
 pub fn jev_contradiction_questions(n: usize) -> Value {
     let mut q = serde_json::Map::new();
     for i in 0..n {
         q.insert(format!("mod{i}"), json!({
             "type": "noul",
-            "instructions": format!("Paastaar `ny` noget om samme sag som `gamle[{i}].tekst`, men med et ANDET indhold -- et andet tal, en anden aarsag, en anden tilstand eller den modsatte konklusion -- saa de to ikke begge kan vaere rigtige samtidig?"),
+            "instructions": format!("Does `new_note` assert something incompatible with `existing[{i}].text` about the same topic (different count, root cause, state, or conclusion) such that both cannot be true simultaneously?"),
             "criteria": {
-                "true": "Samme sag, uforeneligt indhold. Fx gammel: 'main er 20 commits bagud'; ny: 'main var ikke bagud, min ref var foraeldet'.",
-                "false": "Den nye note handler om noget andet, tilfoejer detaljer, eller er enig. En senere maaling af det samme med et andet tal er en modsigelse KUN hvis den nye note siger at den gamle var forkert."
+                "true": "Same subject with incompatible claims.",
+                "false": "Different subject, compatible detail, or agreement."
             }
         }));
     }
     Value::Object(q)
 }
 
-pub fn jev_contradiction_parse(v: &Value, stier: &[String]) -> Vec<String> {
-    let mut ud = Vec::new();
-    for (i, sti) in stier.iter().enumerate() {
+pub fn jev_contradiction_parse(v: &Value, paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
         if let Some(p) = v.pointer(&format!("/answers/mod{i}/noul")).and_then(Value::as_f64) {
             if p >= 0.8 {
-                ud.push(format!("Jev: noten modsiger \"{sti}\" (P={p:.2}). Ret den gamle note, eller skriv i den at den er foraeldet og hvorfor -- ellers laeser den naeste begge og maa gaette."));
+                out.push(format!("Review: note may contradict \"{path}\" (P={p:.2}). Update or mark the older note as superseded."));
             }
         }
     }
-    ud
+    out
 }
 
 /// Maps review answers to advisory warnings. Project mismatch threshold is 0.6.
 pub fn jev_review_parse(v: &Value, project: &str) -> Vec<String> {
-    let mut ud = Vec::new();
+    let mut out = Vec::new();
     let noul = |k: &str| v.pointer(&format!("/answers/{k}/noul")).and_then(Value::as_f64);
-    if let Some(p) = noul("metode") {
+    if let Some(p) = noul("method") {
         if p < 0.5 {
-            ud.push(format!("Jev: noten angiver ikke hvordan/hvornaar dens tal er fundet (P(metode)={p:.2}). Tilfoej 'Maalt <dato> paa <kilde> med <kommando>' ved paastandene, saa en laeser kan koere dem igen."));
+            out.push(format!("Review: note does not state how/when claims were verified (P(method)={p:.2}). Add date, source, and command/query."));
         }
     }
-    if let Some(p) = noul("tilstand") {
+    if let Some(p) = noul("state") {
         if p > 0.7 {
-            ud.push(format!("Jev: noten paastaar en nuvaerende tilstand der kan aendre sig, uden dato (P={p:.2}). Datér den ('pr. <dato>') eller brug `kurt observe`, saa den faar en gyldighedsperiode i stedet for at ligne en varig sandhed."));
+            out.push(format!("Review: note asserts a mutable current state without a date (P={p:.2}). Date it or record it via `kurt observe`."));
         }
     }
-    let valg = v.pointer("/answers/projekt/choice").and_then(Value::as_str).unwrap_or("");
-    let conf = v.pointer("/answers/projekt/confidence").and_then(Value::as_f64).unwrap_or(0.0);
-    if !valg.is_empty() && valg != "ingen" && conf >= 0.6 && !valg.eq_ignore_ascii_case(project) {
-        ud.push(format!("Jev: indholdet ligner projektet \"{valg}\" (confidence {conf:.2}), ikke \"{project}\". Tjek --project og stien."));
+    let choice = v.pointer("/answers/project/choice").and_then(Value::as_str).unwrap_or("");
+    let conf = v.pointer("/answers/project/confidence").and_then(Value::as_f64).unwrap_or(0.0);
+    if !choice.is_empty() && choice != "none" && conf >= 0.6 && !choice.eq_ignore_ascii_case(project) {
+        out.push(format!("Review: content looks like project \"{choice}\" (confidence {conf:.2}), not \"{project}\". Check --project and path."));
     }
-    ud
+    out
 }
 
 /// Resolves the API key from env vars or `kurt.toml` (never hardcoded or container-exec'd).
@@ -536,32 +503,37 @@ mod jev_tests {
     use super::*;
 
     #[test]
-    fn gennemsyn_advarer_om_manglende_metode_udateret_tilstand_og_forkert_projekt() {
+    fn review_warns_on_missing_method_undated_state_and_wrong_project() {
         let q = jev_review_questions(&["web-app".into(), "docs-service".into()]);
-        assert_eq!(q["projekt"]["criteria"].as_object().unwrap().len(), 3, "two projects + none");
-        assert_eq!(q["metode"]["type"], "noul");
+        assert_eq!(q["project"]["criteria"].as_object().unwrap().len(), 3, "two projects + none");
+        assert_eq!(q["method"]["type"], "noul");
 
-        let svar = json!({"answers": {
-            "metode":   {"type": "noul", "noul": 0.12},
-            "tilstand": {"type": "noul", "noul": 0.91},
-            "projekt":  {"type": "choice", "choice": "docs-service", "confidence": 0.97}
+        let resp = json!({"answers": {
+            "method":  {"type": "noul", "noul": 0.12},
+            "state":   {"type": "noul", "noul": 0.91},
+            "project": {"type": "choice", "choice": "docs-service", "confidence": 0.97}
         }});
-        let w = jev_review_parse(&svar, "web-app");
+        let w = jev_review_parse(&resp, "web-app");
         assert_eq!(w.len(), 3, "{w:?}");
-        assert!(w[0].contains("hvordan/hvornaar") && w[1].contains("gyldighedsperiode") && w[2].contains("docs-service"));
+        assert!(w[0].contains("how/when") && w[1].contains("mutable current state") && w[2].contains("docs-service"));
 
-        let god = json!({"answers": {
-            "metode":   {"type": "noul", "noul": 0.93},
-            "tilstand": {"type": "noul", "noul": 0.08},
-            "projekt":  {"type": "choice", "choice": "web-app", "confidence": 0.99}
+        let good = json!({"answers": {
+            "method":  {"type": "noul", "noul": 0.93},
+            "state":   {"type": "noul", "noul": 0.08},
+            "project": {"type": "choice", "choice": "web-app", "confidence": 0.99}
         }});
-        assert!(jev_review_parse(&god, "WEB-APP").is_empty(), "case-insensitive project match");
+        assert!(jev_review_parse(&good, "WEB-APP").is_empty(), "case-insensitive project match");
+
         let q = jev_contradiction_questions(2);
         assert!(q.get("mod0").is_some() && q.get("mod1").is_some() && q.get("mod2").is_none());
-        let m = jev_contradiction_parse(&json!({"answers": {"mod0": {"noul": 0.93}, "mod1": {"noul": 0.35}}}), &["a/old.md".into(), "b/other.md".into()]);
+        let m = jev_contradiction_parse(
+            &json!({"answers": {"mod0": {"noul": 0.93}, "mod1": {"noul": 0.35}}}),
+            &["a/old.md".into(), "b/other.md".into()],
+        );
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].contains("a/old.md") && !m[0].contains("b/other.md"));
-        let usikker = json!({"answers": {"projekt": {"type": "choice", "choice": "docs-service", "confidence": 0.4}}});
-        assert!(jev_review_parse(&usikker, "web-app").is_empty());
+
+        let unsure = json!({"answers": {"project": {"type": "choice", "choice": "docs-service", "confidence": 0.4}}});
+        assert!(jev_review_parse(&unsure, "web-app").is_empty());
     }
 }

@@ -246,8 +246,20 @@ pub(crate) async fn call_deepseek_ranker(st: &AppState, prompt: &str) -> Result<
 
 // ---- handlers ----
 
-async fn health() -> Response {
-    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+async fn health(State(st): State<AppState>) -> Response {
+    let probe = tokio::time::timeout(
+        Duration::from_secs(2),
+        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&st.pool),
+    )
+    .await;
+    match probe {
+        Ok(Ok(_)) => (StatusCode::OK, Json(json!({ "status": "ok", "db": "ok" }))).into_response(),
+        Ok(Err(e)) => {
+            log_err("health db probe", &e);
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "degraded", "db": "error" }))).into_response()
+        }
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "degraded", "db": "timeout" }))).into_response(),
+    }
 }
 
 async fn agent_query(State(st): State<AppState>, headers: HeaderMap, body: Json<Value>) -> Response {

@@ -49,6 +49,21 @@ fn doc_json(c: &Cand) -> Value {
 // is RRF-fused with a cosine leg (see scope::keyword_search); the shared
 // filters (scope-prefix EXISTS, release/backup regex, tags/category/language)
 // apply to BOTH CTE legs. With None the query is the pure-FTS one, unchanged.
+const DEFAULT_SEARCH_LIMIT: u64 = 20;
+const MIN_SEARCH_LIMIT: usize = 1;
+const MAX_SEARCH_LIMIT: usize = 50;
+const MAX_SEARCH_OFFSET: usize = 200;
+const MIN_SQL_CANDIDATES: usize = 50;
+const MAX_SQL_CANDIDATES: usize = 250;
+
+fn clamp_search_window(limit: Option<u64>, offset: Option<u64>) -> (usize, usize, i64) {
+    let lim = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(MIN_SEARCH_LIMIT as u64, MAX_SEARCH_LIMIT as u64) as usize;
+    let off = offset.unwrap_or(0).min(MAX_SEARCH_OFFSET as u64) as usize;
+    let sql_limit = (off + lim).clamp(MIN_SQL_CANDIDATES, MAX_SQL_CANDIDATES) as i64;
+    (lim, off, sql_limit)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn full_keyword_search(
     pool: &PgPool,
     query: &str,
@@ -57,6 +72,7 @@ async fn full_keyword_search(
     category: &str,
     language: &str,
     query_embedding: Option<&[f32]>,
+    sql_limit: i64,
 ) -> Result<Vec<Cand>, sqlx::Error> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -93,15 +109,15 @@ async fn full_keyword_search(
     );
     let sql = match query_embedding {
         None => format!(
-            "SELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n           {keyword_expr}\n             AS keyword_score,\n           d.source_path, d.title, d.category, d.language, d.tags\n    FROM agent_knowledge.chunks c\n    JOIN agent_knowledge.documents d ON d.id = c.doc_id\n    WHERE c.tsv @@ {or_query}\n      AND {filters}\n    ORDER BY keyword_score DESC\n    LIMIT 50"
+            "SELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n           {keyword_expr}\n             AS keyword_score,\n           d.source_path, d.title, d.category, d.language, d.tags\n    FROM agent_knowledge.chunks c\n    JOIN agent_knowledge.documents d ON d.id = c.doc_id\n    WHERE c.tsv @@ {or_query}\n      AND {filters}\n    ORDER BY keyword_score DESC\n    LIMIT {sql_limit}"
         ),
         Some(_) => {
             idx += 1;
             let emb_param = idx;
             let k = scope::RRF_K;
-            let n = scope::RRF_CANDIDATES;
+            let n = scope::RRF_CANDIDATES.max(sql_limit);
             format!(
-                "WITH fts AS (\n  SELECT c.id,\n         {keyword_expr} AS score,\n         row_number() OVER (ORDER BY {keyword_expr} DESC, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.tsv @@ {or_query}\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n), vec AS (\n  SELECT c.id,\n         row_number() OVER (ORDER BY c.embedding <=> ${emb_param}::vector, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.embedding IS NOT NULL\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n)\nSELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n       COALESCE(fts.score, 0)::float8 AS keyword_score,\n       COALESCE(1.0::float8/({k}+fts.r), 0)\n         + COALESCE(1.0::float8/({k}+vec.r), 0) AS rrf_score,\n       d.source_path, d.title, d.category, d.language, d.tags\nFROM fts\nFULL OUTER JOIN vec ON vec.id = fts.id\nJOIN agent_knowledge.chunks c ON c.id = COALESCE(fts.id, vec.id)\nJOIN agent_knowledge.documents d ON d.id = c.doc_id\nORDER BY rrf_score DESC, c.id\nLIMIT 50"
+                "WITH fts AS (\n  SELECT c.id,\n         {keyword_expr} AS score,\n         row_number() OVER (ORDER BY {keyword_expr} DESC, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.tsv @@ {or_query}\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n), vec AS (\n  SELECT c.id,\n         row_number() OVER (ORDER BY c.embedding <=> ${emb_param}::vector, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.embedding IS NOT NULL\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n)\nSELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n       COALESCE(fts.score, 0)::float8 AS keyword_score,\n       COALESCE(1.0::float8/({k}+fts.r), 0)\n         + COALESCE(1.0::float8/({k}+vec.r), 0) AS rrf_score,\n       d.source_path, d.title, d.category, d.language, d.tags\nFROM fts\nFULL OUTER JOIN vec ON vec.id = fts.id\nJOIN agent_knowledge.chunks c ON c.id = COALESCE(fts.id, vec.id)\nJOIN agent_knowledge.documents d ON d.id = c.doc_id\nORDER BY rrf_score DESC, c.id\nLIMIT {sql_limit}"
             )
         }
     };
@@ -253,8 +269,10 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
         .unwrap_or_default();
     let category = body.get("category").and_then(|v| v.as_str()).unwrap_or("");
     let language = body.get("language").and_then(|v| v.as_str()).unwrap_or("");
-    let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-    let offset = body.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let (limit, offset, sql_limit) = clamp_search_window(
+        body.get("limit").and_then(|v| v.as_u64()),
+        body.get("offset").and_then(|v| v.as_u64()),
+    );
 
     let scope = if canonical.is_empty() {
         match scope::resolve_all_scopes(&st.pool, &st.cfg, tags, st.auth.project_names_for(&ctx)).await {
@@ -288,6 +306,7 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
         category,
         language,
         query_emb.as_deref(),
+        sql_limit,
     )
     .await
     {
@@ -296,7 +315,7 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
             // Hybrid failure must not fail the request: retry pure FTS,
             // which is the exact pre-embedding behavior.
             crate::log_err("knowledge_search hybrid failed, falling back to FTS", &e);
-            match full_keyword_search(&st.pool, query, &scope.tags, &scope.source_prefixes, category, language, None).await {
+            match full_keyword_search(&st.pool, query, &scope.tags, &scope.source_prefixes, category, language, None, sql_limit).await {
                 Ok(c) => c,
                 Err(e) => {
                     crate::log_err("knowledge_search", &e);
@@ -425,4 +444,18 @@ pub async fn knowledge_view(
         }
     };
     Json(json!({ "document": document, "chunks": chunks })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_search_window_bounds_limit_offset_and_sql_limit() {
+        assert_eq!(clamp_search_window(None, None), (20, 0, 50));
+        assert_eq!(clamp_search_window(Some(0), Some(0)), (1, 0, 50));
+        assert_eq!(clamp_search_window(Some(500), Some(0)), (50, 0, 50));
+        assert_eq!(clamp_search_window(Some(30), Some(60)), (30, 60, 90));
+        assert_eq!(clamp_search_window(Some(50), Some(999)), (50, 200, 250));
+    }
 }

@@ -29,39 +29,49 @@ pub struct SourceDef {
     pub description: String,
 }
 
+static LIVE_SOURCES_CACHE: Mutex<Option<(String, Vec<SourceDef>)>> = Mutex::new(None);
+
 /// Loads live read-only DB source metadata from `KURT_LIVE_SOURCES` JSON array:
 /// `[{"name":"app-prod","env_var":"KURT_LIVE_DB_APP_PROD","project":"my-app","admin_only":false,"description":"..."}]`
-/// Returns an empty list when unset so no environment-specific database names are hardcoded.
+/// Cached by raw env value so normal requests avoid re-parsing JSON while env changes still take effect.
 fn source_defs() -> Vec<SourceDef> {
     let raw = env_str("KURT_LIVE_SOURCES");
-    if raw.is_empty() {
-        return Vec::new();
+    let mut guard = LIVE_SOURCES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_raw, cached_defs)) = guard.as_ref() {
+        if *cached_raw == raw {
+            return cached_defs.clone();
+        }
     }
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
+    let defs: Vec<SourceDef> = if raw.is_empty() {
+        Vec::new()
+    } else if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
+        items
+            .into_iter()
+            .filter_map(|it| {
+                let name = it.get("name")?.as_str()?.trim().to_string();
+                let env_var = it.get("env_var")?.as_str()?.trim().to_string();
+                if name.is_empty() || env_var.is_empty() {
+                    return None;
+                }
+                let project = it
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let admin_only = it.get("admin_only").and_then(Value::as_bool).unwrap_or(false);
+                let description = it
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(SourceDef { name, env_var, project, admin_only, description })
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
-    items
-        .into_iter()
-        .filter_map(|it| {
-            let name = it.get("name")?.as_str()?.trim().to_string();
-            let env_var = it.get("env_var")?.as_str()?.trim().to_string();
-            if name.is_empty() || env_var.is_empty() {
-                return None;
-            }
-            let project = it
-                .get("project")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let admin_only = it.get("admin_only").and_then(Value::as_bool).unwrap_or(false);
-            let description = it
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            Some(SourceDef { name, env_var, project, admin_only, description })
-        })
-        .collect()
+    *guard = Some((raw, defs.clone()));
+    defs
 }
 
 fn source_by_name(name: &str) -> Option<SourceDef> {

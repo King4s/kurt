@@ -15,14 +15,14 @@ fang/                5 formally verified `#[total]` Fang kernels + SHA-256 proof
 skill/               Agent-agnostic `SKILL.md` for using Kurt via MCP or CLI
 ```
 
-## Formally Verified Fang Kernels (`337/337` VCs)
+## Formally Verified Fang Kernels (`362/362` VCs)
 
 Every kernel in `fang/` consists of `#[total]` functions proved overflow-free and ReDoS-free with `fang 2026.12.29+1123`:
 
 | Module | VCs | Purpose |
 | --- | ---: | --- |
 | `fang/kurt_brain_kernel.fg` | 72 | Owner-only private scope isolation, capture validation, verified status promotion, idempotency keys, optimistic supersession, bounded recall, overflow-safe exponential backoff |
-| `fang/kurt_gate.fg` | 73 | Bounded case-insensitive hint matching, deterministic pre-LLM recall gate, context budget clamp, fact freshness bucketing |
+| `fang/kurt_gate.fg` | 98 | Bounded case-insensitive substring and whole-term alias matching, deterministic pre-LLM recall gate, context budget clamp, fact freshness bucketing |
 | `fang/kurt_sql_guard.fg` | 139 | Read-only SQL validator (blocks mutations, multi-statements, and `security definer` at any offset), `LIMIT` detection, row-limit clamping |
 | `fang/kurt_path_scope.fg` | 47 | Relative note path validator (blocks absolute paths, `..` traversal, control chars, backslashes) and segment-boundary scope prefix matching |
 | `fang/kurt_transport_policy.fg` | 6 | HTTP status classification, retryability, and outbox-blocking policy (for Rust/Python clients) |
@@ -38,7 +38,21 @@ done
 
 ## Quickstart
 
-### 1. Database (PostgreSQL 15+ with `pgvector`)
+### Option A: Docker Compose (`pgvector` + `kurt-api`)
+
+```bash
+export POSTGRES_PASSWORD="replace-with-strong-password"
+export AGENT_ADMIN_API_KEYS="replace-with-admin-key"
+export AGENT_API_KEYS="replace-with-scoped-key"
+docker compose up --build -d
+curl -sf http://127.0.0.1:3115/api/agent/health
+```
+
+Migrations in `crates/kurt-api/migrations/` run automatically on first database initialization.
+
+### Option B: Run Manually
+
+#### 1. Database (PostgreSQL 15+ with `pgvector`)
 
 Apply migrations in `crates/kurt-api/migrations/` in order against a fresh database:
 
@@ -103,6 +117,9 @@ kurt hook-context < hook_payload.json
 - `KURT_HOOK_DEFAULT_PROJECT`: fallback project name when no alias matches the message
 - `KURT_HOOK_PROFILE_PROJECTS`: JSON map `{"profile": "Project Name"}`
 - `KURT_PROJECT_ALIASES`: JSON map `{"alias": "Canonical Project Name"}`
+- `KURT_HOOK_TIMEOUT_MS`: per-lookup timeout in ms (default `1200`, clamped `100..=10000`)
+- `KURT_HOOK_COOLDOWN_SECS`: cooldown between full search injections in seconds (default `90`, clamped `0..=3600`)
+- `KURT_HOOK_BUDGET`: max injected context chars (default `2200`, clamped via Fang `clamp_context_budget` to `256..=4000`)
 
 ## Tests
 

@@ -50,6 +50,60 @@ pub fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool
     false
 }
 
+#[total]
+fn is_term_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+        || b == 45
+}
+
+// Case-insensitive whole-term ASCII match (boundaries: not [0-9A-Za-z_-]).
+// Bounded O(haystack * needle), zero ReDoS, overflow-free.
+#[total]
+pub fn contains_whole_term_ci(haystack: &[u8], needle: &[u8]) -> bool
+    requires { haystack.len() <= MAX_TEXT_LEN && needle.len() <= 64 }
+{
+    if needle.len() == 0 {
+        return false;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let hlen: usize = haystack.len();
+    let nlen: usize = needle.len();
+    let max_start: usize = hlen - nlen;
+    let mut i: usize = 0;
+    while i <= max_start
+        invariant { i <= max_start + 1 && max_start == hlen - nlen && hlen == haystack.len() && nlen == needle.len() && hlen <= MAX_TEXT_LEN && nlen <= 64 }
+        decreases { max_start + 1 - i }
+    {
+        let before_ok: bool = i == 0 || !is_term_char(haystack[i - 1]);
+        let end: usize = i + nlen;
+        let after_ok: bool = end == hlen || !is_term_char(haystack[end]);
+        if before_ok && after_ok {
+            let mut j: usize = 0;
+            let mut matched: bool = true;
+            while j < nlen
+                invariant { j <= nlen && i <= max_start && max_start == hlen - nlen && hlen == haystack.len() && nlen == needle.len() }
+                decreases { nlen - j }
+            {
+                if ascii_lower(haystack[i + j]) != ascii_lower(needle[j]) {
+                    matched = false;
+                    break;
+                }
+                j = j + 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
 // Generic engineering, infrastructure, and knowledge-base recall hints.
 #[total]
 pub fn has_domain_hint(text: &[u8]) -> bool
@@ -150,6 +204,12 @@ pub fn fact_freshness_bucket(age_days: u32, stale_threshold_days: u32) -> u8
 fn test_gate() -> u64 {
     assert!(contains_ci(b"How does Deploy work?", b"deploy"));
     assert!(!contains_ci(b"hello world", b"database"));
+    assert!(!contains_whole_term_ci(b"apple notes", b"app"));
+    assert!(contains_whole_term_ci(b"apple notes", b"apple"));
+    assert!(contains_whole_term_ci(b"(apple)!", b"apple"));
+    assert!(!contains_whole_term_ci(b"my-app notes", b"app"));
+    assert!(contains_whole_term_ci(b"my-app notes", b"my-app"));
+    assert!(!contains_whole_term_ci(b"hello world", b""));
     assert!(has_domain_hint(b"check docker status"));
     assert!(!has_domain_hint(b"good morning"));
 

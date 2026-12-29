@@ -1,8 +1,6 @@
-//! Minimal hand-rolled stdio JSON-RPC loop implementing exactly the MCP methods the
-//! Node @modelcontextprotocol/sdk McpServer answers over stdio:
+//! Minimal hand-rolled stdio JSON-RPC loop implementing the MCP methods:
 //!   initialize, notifications/initialized, tools/list, tools/call, ping.
-//! Protocol version is echoed from the client's request (the SDK echoes a supported
-//! version; clients send 2024-11-05 / 2025-03-26 / 2025-06-18).
+//! Protocol version is echoed from the client's request.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -13,11 +11,10 @@ pub trait Backend {
     fn name(&self) -> &str;
     /// serverInfo.version in the initialize response.
     fn version(&self) -> &str;
-    /// The `tools` array returned by tools/list (verbatim parity with the Node shim).
+    /// The `tools` array returned by tools/list.
     fn tools(&self) -> Value;
     /// Handle tools/call. Returns the full MCP result object, i.e. `{content:[...]}`
-    /// on success or `{content:[...],isError:true}` on failure — the backend owns all
-    /// success/error shaping so it matches the Node handler byte-for-byte.
+    /// on success or `{content:[...],isError:true}` on failure.
     fn call(&self, name: &str, args: &Value) -> Value;
     /// Optional stderr "ready" line printed at startup.
     fn ready_message(&self) -> Option<String> {
@@ -38,7 +35,16 @@ pub fn serve<B: Backend, R: BufRead, W: Write>(backend: &B, reader: R, mut write
         }
         let msg: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": "Parse error" }
+                });
+                let _ = writeln!(writer, "{}", serde_json::to_string(&err_resp).unwrap());
+                let _ = writer.flush();
+                continue;
+            }
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
@@ -75,7 +81,6 @@ pub fn serve<B: Backend, R: BufRead, W: Write>(backend: &B, reader: R, mut write
             let response = if let Some(result) = result {
                 json!({ "jsonrpc": "2.0", "id": id, "result": result })
             } else {
-                // Unknown method with an id -> JSON-RPC "method not found".
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -85,5 +90,33 @@ pub fn serve<B: Backend, R: BufRead, W: Write>(backend: &B, reader: R, mut write
             let _ = writeln!(writer, "{}", serde_json::to_string(&response).unwrap());
             let _ = writer.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Dummy;
+    impl Backend for Dummy {
+        fn name(&self) -> &str { "dummy" }
+        fn version(&self) -> &str { "0.1.0" }
+        fn tools(&self) -> Value { json!([]) }
+        fn call(&self, _name: &str, _args: &Value) -> Value { json!({"content": []}) }
+    }
+
+    #[test]
+    fn malformed_json_returns_parse_error_and_stream_continues() {
+        let input = "{not json\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n";
+        let mut out = Vec::new();
+        serve(&Dummy, Cursor::new(input), &mut out);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[1]["id"], 7);
+        assert_eq!(lines[1]["result"], json!({}));
     }
 }

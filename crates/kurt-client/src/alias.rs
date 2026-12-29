@@ -1,9 +1,22 @@
-//! Safe wrappers around Fang-proved `fang_gate.rs` + env/config-driven project alias mapping.
+//! Safe wrappers around Fang-proved `fang_gate.rs` + cached env/config-driven project alias mapping.
 
 use crate::fang_gate;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 pub const MAX_GATE_BYTES: usize = 8192;
+const MAX_FANG_NEEDLE_BYTES: usize = 64;
+
+struct AliasCache {
+    cfg_path: PathBuf,
+    cfg_mtime: Option<SystemTime>,
+    raw_env: String,
+    map: BTreeMap<String, String>,
+}
+
+static ALIAS_CACHE: Mutex<Option<AliasCache>> = Mutex::new(None);
 
 fn bounded_prefix(text: &str) -> &[u8] {
     let b = text.as_bytes();
@@ -15,6 +28,17 @@ fn bounded_prefix(text: &str) -> &[u8] {
 }
 
 fn load_aliases() -> BTreeMap<String, String> {
+    let cfg_path = crate::resolve_config_path();
+    let cfg_mtime = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+    let raw_env = std::env::var("KURT_PROJECT_ALIASES").unwrap_or_default();
+
+    let mut guard = ALIAS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cache) = guard.as_ref() {
+        if cache.cfg_path == cfg_path && cache.cfg_mtime == cfg_mtime && cache.raw_env == raw_env {
+            return cache.map.clone();
+        }
+    }
+
     let mut map = BTreeMap::new();
     // Optional `[aliases]` section in kurt.toml
     for (k, v) in crate::read_section("aliases") {
@@ -25,8 +49,8 @@ fn load_aliases() -> BTreeMap<String, String> {
         }
     }
     // Optional `KURT_PROJECT_ALIASES` JSON object overrides config file
-    if let Ok(raw) = std::env::var("KURT_PROJECT_ALIASES") {
-        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(&raw) {
+    if !raw_env.is_empty() {
+        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(&raw_env) {
             for (k, v) in obj {
                 if let Some(s) = v.as_str() {
                     let key = k.trim().to_lowercase();
@@ -38,6 +62,13 @@ fn load_aliases() -> BTreeMap<String, String> {
             }
         }
     }
+
+    *guard = Some(AliasCache {
+        cfg_path,
+        cfg_mtime,
+        raw_env,
+        map: map.clone(),
+    });
     map
 }
 
@@ -45,7 +76,7 @@ fn is_term_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-fn contains_whole_term(haystack_lower: &str, needle_lower: &str) -> bool {
+fn contains_whole_term_fallback(haystack_lower: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return false;
     }
@@ -70,6 +101,20 @@ fn contains_whole_term(haystack_lower: &str, needle_lower: &str) -> bool {
     false
 }
 
+/// Whole-term case-insensitive match backed by the Fang-proved `contains_whole_term_ci` kernel
+/// for needles `<= 64` bytes (with a safe Rust fallback for longer needles).
+fn contains_whole_term(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let nb = needle.as_bytes();
+    if nb.len() <= MAX_FANG_NEEDLE_BYTES {
+        fang_gate::contains_whole_term_ci(bounded_prefix(haystack), nb)
+    } else {
+        contains_whole_term_fallback(&haystack.to_lowercase(), &needle.to_lowercase())
+    }
+}
+
 /// Normalizes short/lowercase project aliases using `KURT_PROJECT_ALIASES` and `[aliases]`
 /// in `kurt.toml`. Unknown or already-canonical names pass through trimmed unchanged.
 pub fn normalize_project_alias(raw: &str) -> String {
@@ -86,15 +131,14 @@ pub fn normalize_project_alias(raw: &str) -> String {
 /// Returns `Some(canonical)` iff exactly one distinct canonical project matches
 /// on whole-term boundaries; returns `None` when zero or multiple projects match.
 pub fn infer_project_from_map(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
-    let lower = text.to_lowercase();
     let mut matched: BTreeSet<String> = BTreeSet::new();
     for (alias, canonical) in aliases {
-        let alias_norm = alias.trim().to_lowercase();
+        let alias_norm = alias.trim();
         let canonical_norm = canonical.trim();
         if alias_norm.len() < 3 || canonical_norm.is_empty() {
             continue;
         }
-        if contains_whole_term(&lower, &alias_norm) {
+        if contains_whole_term(text, alias_norm) {
             matched.insert(canonical_norm.to_string());
         }
     }
@@ -208,5 +252,15 @@ mod tests {
         let aliases = map(&[("ap", "Short"), ("app", "App")]);
         assert_eq!(infer_project_from_map("ap notes", &aliases), None);
         assert_eq!(infer_project_from_map("happy camper", &aliases), None);
+    }
+
+    #[test]
+    fn handles_long_needle_fallback() {
+        let long = "a".repeat(70);
+        let aliases = map(&[(&long, "LongProject")]);
+        assert_eq!(
+            infer_project_from_map(&format!("prefix {long} suffix"), &aliases),
+            Some("LongProject".to_string())
+        );
     }
 }
