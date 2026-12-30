@@ -183,3 +183,56 @@ fn mcp_malformed_json_emits_parse_error() {
     assert_eq!(resp["error"]["code"], -32700);
     assert_eq!(resp["id"], Value::Null);
 }
+
+#[test]
+fn cli_decisions_normalizes_project_alias() {
+    let stub = start_stub(1);
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["decisions", "print colors", "--project", "apple", "--format", "json"])
+        .output()
+        .expect("run kurt decisions");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let reqs = stub.reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0, "/api/agent/decisions");
+    assert_eq!(reqs[0].1["topic"], "print colors");
+    assert_eq!(reqs[0].1["project"], "Orchard Team");
+}
+
+#[test]
+fn mcp_decisions_infers_alias_deterministically() {
+    let stub = start_stub(1);
+    let mut child = kurt_cmd(&stub, r#"{"app":"App","apple":"Apple"}"#)
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn kurt mcp serve");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kurt_decisions","arguments":{"topic":"apple print","limit":5}}})
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().expect("wait kurt mcp serve");
+    assert!(out.status.success());
+
+    let reqs = stub.reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0, "/api/agent/decisions");
+    assert_eq!(reqs[0].1["topic"], "apple print");
+    assert_eq!(reqs[0].1["project"], "Apple");
+    assert_eq!(reqs[0].1["limit"], 5);
+}

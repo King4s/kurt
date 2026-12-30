@@ -215,6 +215,29 @@ impl Kurt {
         self.call(Need::Admin, "POST", "/observe", Some(body))
     }
 
+    pub fn decisions(
+        &self,
+        topic: Option<&str>,
+        project: Option<&str>,
+        limit: Option<i64>,
+        include_superseded: bool,
+    ) -> Result<Value, String> {
+        let mut b = json!({});
+        if let Some(t) = topic.map(str::trim).filter(|t| !t.is_empty()) {
+            b["topic"] = json!(t);
+        }
+        if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
+            b["project"] = json!(p);
+        }
+        if let Some(l) = limit {
+            b["limit"] = json!(l);
+        }
+        if include_superseded {
+            b["include_superseded"] = json!(true);
+        }
+        self.call(Need::Read, "POST", "/decisions", Some(b))
+    }
+
     pub fn md_view(&self, path: &str) -> Result<Value, String> {
         self.call(Need::Admin, "GET", &format!("md:/view?path={}", urlencode(path)), None)
     }

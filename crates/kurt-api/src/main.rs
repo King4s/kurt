@@ -88,8 +88,37 @@ pub(crate) fn require_admin(st: &AppState, headers: &HeaderMap) -> Result<AgentC
     Ok(ctx)
 }
 
-// callDeepSeek -> ai-gateway /api/ai/internal/agent-query, returns .answer
-pub(crate) async fn call_deepseek(st: &AppState, system: &str, user: &str) -> Result<String, String> {
+#[derive(Debug, Clone)]
+pub(crate) enum DeepSeekError {
+    Unconfigured,
+    Timeout,
+    Transport(String),
+    HttpStatus(u16),
+    InvalidBody(String),
+}
+
+impl DeepSeekError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Unconfigured => "AI gateway is not configured".to_string(),
+            Self::Timeout => "AI gateway request timed out".to_string(),
+            Self::Transport(e) => e.clone(),
+            Self::HttpStatus(code) => format!("AI gateway returned HTTP {code}"),
+            Self::InvalidBody(e) => format!("invalid JSON from AI gateway: {e}"),
+        }
+    }
+}
+
+// callDeepSeekDetailed -> ai-gateway /api/ai/internal/agent-query, returns .answer
+// with typed error categories so fail-open callers can report exact skip reasons.
+pub(crate) async fn call_deepseek_detailed(
+    st: &AppState,
+    system: &str,
+    user: &str,
+) -> Result<String, DeepSeekError> {
+    if st.cfg.ai_gateway_url.trim().is_empty() || st.cfg.ai_gateway_service_key.trim().is_empty() {
+        return Err(DeepSeekError::Unconfigured);
+    }
     let url = format!("{}/api/ai/internal/agent-query", st.cfg.ai_gateway_url);
     let resp = st
         .http
@@ -99,9 +128,29 @@ pub(crate) async fn call_deepseek(st: &AppState, system: &str, user: &str) -> Re
         .json(&json!({ "system": system, "user": user, "model": st.cfg.deepseek_model }))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                DeepSeekError::Timeout
+            } else {
+                DeepSeekError::Transport(e.to_string())
+            }
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(DeepSeekError::HttpStatus(status.as_u16()));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| DeepSeekError::InvalidBody(e.to_string()))?;
     Ok(v.get("answer").and_then(|a| a.as_str()).unwrap_or("").to_string())
+}
+
+// callDeepSeek -> ai-gateway /api/ai/internal/agent-query, returns .answer
+pub(crate) async fn call_deepseek(st: &AppState, system: &str, user: &str) -> Result<String, String> {
+    call_deepseek_detailed(st, system, user)
+        .await
+        .map_err(|e| e.message())
 }
 
 // semanticRank — batches of 10, asks the model for a {"ranking":[...]} order.
@@ -657,6 +706,7 @@ async fn main() {
                 .layer(axum::extract::DefaultBodyLimit::max(forge_hook::MAX_BODY_BYTES)),
         )
         .route("/api/agent/facts", post(facts::agent_facts))
+        .route("/api/agent/decisions", post(facts::agent_decisions))
         // Kurt Brain: shared, access-scoped project memory (migrations 0006/0007).
         .route("/api/agent/brain/recall", post(brain::recall))
         .route("/api/agent/brain/capture", post(brain::capture))

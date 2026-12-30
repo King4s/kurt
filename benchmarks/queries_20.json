@@ -1,0 +1,22 @@
+[
+  {"id": "q01", "query": "print color profile matte PLA", "project": "Configurator", "expected_terms": ["print", "color"]},
+  {"id": "q02", "query": "print export STL 3MF files", "project": "Configurator", "expected_terms": ["stl", "3mf"]},
+  {"id": "q03", "query": "ui supported languages locales", "project": "Configurator", "expected_terms": ["language", "locale"]},
+  {"id": "q04", "query": "ui target devices mobile Safari", "project": "Configurator", "expected_terms": ["mobile", "safari"]},
+  {"id": "q05", "query": "ui acceptance criteria checkout", "project": "Configurator", "expected_terms": ["acceptance", "criteria"]},
+  {"id": "q06", "query": "wall snap grid 248 mm rule", "project": "Configurator", "expected_terms": ["248", "snap"]},
+  {"id": "q07", "query": "3d model presentation lighting camera", "project": "Configurator", "expected_terms": ["camera", "lighting"]},
+  {"id": "q08", "query": "print tolerance layer height", "project": "Configurator", "expected_terms": ["tolerance", "layer"]},
+  {"id": "q09", "query": "auth api key rotation policy", "project": "DocsService", "expected_terms": ["key", "rotation"]},
+  {"id": "q10", "query": "database migration rollback procedure", "project": "DocsService", "expected_terms": ["migration", "rollback"]},
+  {"id": "q11", "query": "docker compose pgvector startup", "project": "DocsService", "expected_terms": ["pgvector", "docker"]},
+  {"id": "q12", "query": "hook timeout cooldown budget", "project": "DocsService", "expected_terms": ["timeout", "cooldown"]},
+  {"id": "q13", "query": "apple notes export format", "project": null, "expected_terms": ["apple", "notes"]},
+  {"id": "q14", "query": "observe failed-open skip reason retryable", "project": "DocsService", "expected_terms": ["failed-open", "retryable"]},
+  {"id": "q15", "query": "decision brief lineage version supersedes", "project": "DocsService", "expected_terms": ["supersedes", "version"]},
+  {"id": "q16", "query": "backup retention weekly verify", "project": null, "expected_terms": ["backup", "retention"]},
+  {"id": "q17", "query": "deployment health check db probe", "project": null, "expected_terms": ["health", "db"]},
+  {"id": "q18", "query": "mcp stdio json-rpc parse error", "project": "DocsService", "expected_terms": ["json-rpc", "parse"]},
+  {"id": "q19", "query": "search pagination limit offset clamp", "project": "DocsService", "expected_terms": ["limit", "offset"]},
+  {"id": "q20", "query": "stale decision older than 30 days", "project": null, "expected_terms": ["stale", "30"]}
+]

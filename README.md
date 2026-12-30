@@ -10,7 +10,7 @@ It combines hybrid Markdown RAG (`pgvector` + full-text search), a bi-temporal v
 crates/
   kurt-brain-core/   Pure domain rules (scope isolation, idempotency, supersession, bounded recall)
   kurt-api/          Rust/Axum HTTP API, PostgreSQL + pgvector, local ONNX embeddings, guarded read-only live SQL
-  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (7 tools), and concurrent `hook-context`
+  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (8 tools), and concurrent `hook-context`
 fang/                5 formally verified `#[total]` Fang kernels + SHA-256 proof certificates
 skill/               Agent-agnostic `SKILL.md` for using Kurt via MCP or CLI
 ```
@@ -76,8 +76,9 @@ Key endpoints:
 - `POST /api/agent/query`
 - `POST /api/agent/knowledge/search`
 - `POST /api/agent/write`
-- `POST /api/agent/observe`
+- `POST /api/agent/observe` (returns `persisted`, `reconciliation_skip_reason`, `reconciliation_retryable` alongside `action`/`id`/`superseded`/`reconciliation`)
 - `POST /api/agent/facts`
+- `POST /api/agent/decisions` (compact task decision brief with `version`, `source`, `observed_at`, `stale`, `supersedes`, and `brief_markdown`)
 - `POST /api/agent/brain/capture`
 - `POST /api/agent/brain/recall`
 - `POST /api/agent/brain/receipt`
@@ -107,6 +108,7 @@ Run as CLI, MCP server, or pre-LLM hook:
 kurt health
 kurt query "how does auth deploy?" --project app
 kurt observe --statement "Primary DB is Postgres 16" --subject infra/db/primary --verified_against container:postgres
+kurt decisions "print colors" --project my-app --format md
 kurt mcp serve
 kurt hook-context < hook_payload.json
 ```
@@ -117,14 +119,21 @@ kurt hook-context < hook_payload.json
 - `KURT_HOOK_DEFAULT_PROJECT`: fallback project name when no alias matches the message
 - `KURT_HOOK_PROFILE_PROJECTS`: JSON map `{"profile": "Project Name"}`
 - `KURT_PROJECT_ALIASES`: JSON map `{"alias": "Canonical Project Name"}`
-- `KURT_HOOK_TIMEOUT_MS`: per-lookup timeout in ms (default `1200`, clamped `100..=10000`)
+- `KURT_HOOK_TIMEOUT_MS`: per-lookup timeout in ms (default `1500`, clamped `100..=10000`)
 - `KURT_HOOK_COOLDOWN_SECS`: cooldown between full search injections in seconds (default `90`, clamped `0..=3600`)
 - `KURT_HOOK_BUDGET`: max injected context chars (default `2200`, clamped via Fang `clamp_context_budget` to `256..=4000`)
 
-## Tests
+## Tests & Benchmarks
 
 ```bash
-cargo test --workspace
+cargo test --workspace --locked
+python3 benchmarks/eval_search_quality.py --self-test --kurt-bin target/debug/kurt
+```
+
+Run the 20-query quality & p95 latency benchmark (`normal` vs `fast=true`) against a live Kurt instance:
+
+```bash
+python3 benchmarks/eval_search_quality.py --api-url http://127.0.0.1:3115 --api-key "$KURT_API_KEY" --kurt-bin target/release/kurt
 ```
 
 ## License

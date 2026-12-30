@@ -60,6 +60,19 @@ impl Backend for KurtBackend {
                     i(a, "limit"),
                 ).map(|v| pretty(&v))
             }
+            "kurt_decisions" => {
+                let topic = s(a, "topic");
+                let proj = s(a, "project")
+                    .map(normalize_project_alias)
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| topic.and_then(infer_project));
+                self.kurt.decisions(
+                    topic,
+                    proj.as_deref(),
+                    i(a, "limit"),
+                    a.get("include_superseded").and_then(Value::as_bool).unwrap_or(false),
+                ).map(|v| pretty(&v))
+            }
             "kurt_observe" => {
                 let mut body = a.clone();
                 if let Some(p) = body.get("project").and_then(Value::as_str).map(normalize_project_alias) {
@@ -105,6 +118,7 @@ fn usage() -> ! {
   kurt query   <question> [--project P] [--max-files N]
   kurt search  <query> [--project P] [--limit N]
   kurt facts   [--subject S] [--project P] [--query Q] [--include-invalidated] [--limit N]
+  kurt decisions [topic] [--project P] [--limit N] [--include-superseded] [--format json|md]
   kurt hook-context                      (agent pre_llm_call hook, fail-open)
   kurt view    <path>
   kurt list    <term>
@@ -189,6 +203,34 @@ fn main() {
                 args.iter().any(|x| x == "--include-invalidated"),
                 flag(&args, "--limit").and_then(|v| v.parse().ok()),
             ))
+        }
+        "decisions" => {
+            let topic = args.get(1).filter(|a| !a.starts_with("--")).cloned();
+            let proj = flag(&args, "--project")
+                .map(|p| normalize_project_alias(&p))
+                .filter(|p| !p.is_empty())
+                .or_else(|| topic.as_deref().and_then(infer_project));
+            let fmt = flag(&args, "--format").unwrap_or_else(|| "json".into());
+            let res = kurt.decisions(
+                topic.as_deref(),
+                proj.as_deref(),
+                flag(&args, "--limit").and_then(|v| v.parse().ok()),
+                args.iter().any(|x| x == "--include-superseded"),
+            );
+            if fmt.eq_ignore_ascii_case("md") {
+                match res {
+                    Ok(v) => {
+                        let md = v.get("brief_markdown").and_then(Value::as_str).unwrap_or("");
+                        println!("{md}");
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        eprintln!("kurt: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            emit(res)
         }
         "view" => emit(kurt.md_view(&args.get(1).cloned().unwrap_or_else(|| usage()))),
         "list" => emit(kurt.md_list(&args.get(1).cloned().unwrap_or_else(|| usage()))),

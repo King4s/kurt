@@ -25,7 +25,10 @@ use serde_json::{json, Value};
 use sqlx::Row;
 
 use crate::auth::AgentContext;
-use crate::{atomic_write, call_deepseek, err, log_err, require_admin, require_key, AppState};
+use crate::{
+    atomic_write, call_deepseek_detailed, err, log_err, require_admin, require_key, AppState,
+    DeepSeekError,
+};
 use crate::config::canonical_project_name;
 use crate::embed;
 use crate::ingest;
@@ -225,21 +228,132 @@ async fn find_candidates(
     Ok(out)
 }
 
-enum Decision {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
     Add,
     Noop { target: i64 },
     Supersede { ids: Vec<i64> },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReconcileSkip {
+    pub(crate) reason: &'static str,
+    pub(crate) retryable: bool,
+}
+
+impl ReconcileSkip {
+    pub(crate) const fn no_embedding_or_subject() -> Self {
+        Self { reason: "no_embedding_or_subject", retryable: false }
+    }
+    pub(crate) const fn no_candidates() -> Self {
+        Self { reason: "no_candidates", retryable: false }
+    }
+    pub(crate) const fn candidate_lookup_error() -> Self {
+        Self { reason: "candidate_lookup_error", retryable: true }
+    }
+    pub(crate) const fn llm_unconfigured() -> Self {
+        Self { reason: "llm_unconfigured", retryable: false }
+    }
+    pub(crate) const fn llm_timeout() -> Self {
+        Self { reason: "llm_timeout", retryable: true }
+    }
+    pub(crate) const fn llm_transport_error() -> Self {
+        Self { reason: "llm_transport_error", retryable: true }
+    }
+    pub(crate) const fn llm_http_error(status: u16) -> Self {
+        Self { reason: "llm_http_error", retryable: status == 429 || status >= 500 }
+    }
+    pub(crate) const fn llm_invalid_json() -> Self {
+        Self { reason: "llm_invalid_json", retryable: true }
+    }
+    pub(crate) const fn llm_invalid_decision() -> Self {
+        Self { reason: "llm_invalid_decision", retryable: true }
+    }
+    pub(crate) const fn concurrent_invalidation() -> Self {
+        Self { reason: "concurrent_invalidation", retryable: true }
+    }
+}
+
+pub(crate) fn observe_response_json(
+    action: &str,
+    id: i64,
+    superseded: &[i64],
+    reconciliation: &str,
+    skip: Option<&ReconcileSkip>,
+    journal: bool,
+) -> Value {
+    json!({
+        "ok": true,
+        "persisted": true,
+        "action": action,
+        "id": id,
+        "superseded": superseded,
+        "reconciliation": reconciliation,
+        "reconciliation_skip_reason": skip.map(|s| s.reason),
+        "reconciliation_retryable": skip.map(|s| s.retryable).unwrap_or(false),
+        "journal": journal,
+    })
+}
+
+pub(crate) fn parse_reconcile_decision(
+    answer: &str,
+    candidate_ids: &[i64],
+) -> Result<Decision, ReconcileSkip> {
+    let parsed: Value = serde_json::from_str(answer)
+        .ok()
+        .or_else(|| {
+            let (s, e) = (answer.find('{')?, answer.rfind('}')?);
+            serde_json::from_str(&answer[s..=e]).ok()
+        })
+        .ok_or_else(ReconcileSkip::llm_invalid_json)?;
+    let known = |id: i64| candidate_ids.contains(&id);
+    match parsed.get("action").and_then(|a| a.as_str()) {
+        Some("add") => Ok(Decision::Add),
+        Some("noop") => {
+            let target = parsed
+                .get("target")
+                .and_then(|t| t.as_i64())
+                .ok_or_else(ReconcileSkip::llm_invalid_decision)?;
+            if known(target) {
+                Ok(Decision::Noop { target })
+            } else {
+                Err(ReconcileSkip::llm_invalid_decision())
+            }
+        }
+        Some("supersede") => {
+            let arr = parsed
+                .get("supersedes")
+                .and_then(|s| s.as_array())
+                .ok_or_else(ReconcileSkip::llm_invalid_decision)?;
+            let mut ids: Vec<i64> = Vec::new();
+            for v in arr {
+                let id = v.as_i64().ok_or_else(ReconcileSkip::llm_invalid_decision)?;
+                if !known(id) {
+                    return Err(ReconcileSkip::llm_invalid_decision());
+                }
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if ids.is_empty() {
+                Err(ReconcileSkip::llm_invalid_decision())
+            } else {
+                Ok(Decision::Supersede { ids })
+            }
+        }
+        _ => Err(ReconcileSkip::llm_invalid_decision()),
+    }
+}
+
 /// ONE DeepSeek call deciding add|supersede|noop. Any error, unparseable JSON,
-/// or answer referencing ids outside the candidate list => None (caller
-/// fail-opens to add — a fact is never lost).
+/// or answer referencing ids outside the candidate list returns a typed
+/// ReconcileSkip (caller fail-opens to add — a fact is never lost).
 async fn reconcile_llm(
     st: &AppState,
     statement: &str,
     subject: Option<&str>,
     candidates: &[Candidate],
-) -> Option<Decision> {
+) -> Result<Decision, ReconcileSkip> {
     let listing = candidates
         .iter()
         .map(|c| {
@@ -271,43 +385,21 @@ async fn reconcile_llm(
         subject.unwrap_or("(none)"),
         listing
     );
-    let answer = call_deepseek(
+    let answer = call_deepseek_detailed(
         st,
         "You reconcile newly observed facts against existing verified facts. Return ONLY valid JSON. No explanation.",
         &user,
     )
     .await
-    .ok()?;
-    // Same parse pattern as call_deepseek_ranker: JSON, else first {...}.
-    let parsed: Value = serde_json::from_str(&answer)
-        .ok()
-        .or_else(|| {
-            let (s, e) = (answer.find('{')?, answer.rfind('}')?);
-            serde_json::from_str(&answer[s..=e]).ok()
-        })?;
-    let known = |id: i64| candidates.iter().any(|c| c.id == id);
-    match parsed.get("action").and_then(|a| a.as_str())? {
-        "add" => Some(Decision::Add),
-        "noop" => {
-            let target = parsed.get("target").and_then(|t| t.as_i64())?;
-            if known(target) { Some(Decision::Noop { target }) } else { None }
-        }
-        "supersede" => {
-            let arr = parsed.get("supersedes").and_then(|s| s.as_array())?;
-            let mut ids: Vec<i64> = Vec::new();
-            for v in arr {
-                let id = v.as_i64()?;
-                if !known(id) {
-                    return None; // never trust ids outside the candidate list
-                }
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            if ids.is_empty() { None } else { Some(Decision::Supersede { ids }) }
-        }
-        _ => None,
-    }
+    .map_err(|e| match e {
+        DeepSeekError::Unconfigured => ReconcileSkip::llm_unconfigured(),
+        DeepSeekError::Timeout => ReconcileSkip::llm_timeout(),
+        DeepSeekError::Transport(_) => ReconcileSkip::llm_transport_error(),
+        DeepSeekError::HttpStatus(code) => ReconcileSkip::llm_http_error(code),
+        DeepSeekError::InvalidBody(_) => ReconcileSkip::llm_invalid_json(),
+    })?;
+    let candidate_ids: Vec<i64> = candidates.iter().map(|c| c.id).collect();
+    parse_reconcile_decision(&answer, &candidate_ids)
 }
 
 async fn insert_fact<'e, E>(ex: E, input: &ObserveInput, embedding: Option<&str>) -> Result<i64, sqlx::Error>
@@ -454,5 +546,7 @@ async fn journal_append(
 }
 
 
+mod decisions;
 mod routes;
+pub use decisions::agent_decisions;
 pub use routes::*;

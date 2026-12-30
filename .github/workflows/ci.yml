@@ -16,5 +16,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
         run: cargo test --workspace --locked
+      - name: Run benchmark harness self-test
+        run: python3 benchmarks/eval_search_quality.py --self-test --kurt-bin target/debug/kurt
       - name: Run strict Clippy checks
         run: cargo clippy --workspace --all-targets -- -D warnings

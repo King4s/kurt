@@ -47,10 +47,7 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
         match noop_update(st, target, input).await {
             Ok(true) => {
                 let journal = journal_append(st, input, "noop", target, &[], "exact").await;
-                return Ok(json!({
-                    "ok": true, "action": "noop", "id": target, "superseded": [],
-                    "reconciliation": "exact", "journal": journal
-                }));
+                return Ok(observe_response_json("noop", target, &[], "exact", None, journal));
             }
             Ok(false) => {} // invalidated concurrently — fall through to full flow
             Err(e) => {
@@ -70,33 +67,38 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
 
     // Embeddings unavailable => skip candidates + LLM, INSERT with what we have
     // (embedding NULL when passage embedding failed too; backfill catches up).
-    let (decision, reconciliation): (Decision, &str) = if query_emb.is_none() && input.subject.is_none() {
-        (Decision::Add, "none")
-    } else {
-        // (4) candidates: subject leg + cosine leg, dedup, cap 12.
-        let candidates = match find_candidates(st, input.subject.as_deref(), query_emb.as_deref()).await {
-            Ok(c) => c,
-            Err(e) => {
-                log_err("observe candidates", &e);
-                Vec::new() // degraded lookup must not lose the fact
+    let (decision, reconciliation, skip): (Decision, &str, Option<ReconcileSkip>) =
+        if query_emb.is_none() && input.subject.is_none() {
+            (Decision::Add, "none", Some(ReconcileSkip::no_embedding_or_subject()))
+        } else {
+            // (4) candidates: subject leg + cosine leg, dedup, cap 12.
+            let mut lookup_failed = false;
+            let candidates = match find_candidates(st, input.subject.as_deref(), query_emb.as_deref()).await {
+                Ok(c) => c,
+                Err(e) => {
+                    log_err("observe candidates", &e);
+                    lookup_failed = true;
+                    Vec::new() // degraded lookup must not lose the fact
+                }
+            };
+            if lookup_failed {
+                (Decision::Add, "failed-open", Some(ReconcileSkip::candidate_lookup_error()))
+            } else if candidates.is_empty() {
+                (Decision::Add, "none", Some(ReconcileSkip::no_candidates()))
+            } else {
+                // (5) one LLM call; fail-open to add on any error/invalid answer.
+                match reconcile_llm(st, &input.statement, input.subject.as_deref(), &candidates).await {
+                    Ok(d) => (d, "llm", None),
+                    Err(reason) => (Decision::Add, "failed-open", Some(reason)),
+                }
             }
         };
-        if candidates.is_empty() {
-            (Decision::Add, "none") // nothing to reconcile against — skip the LLM call
-        } else {
-            // (5) one LLM call; fail-open to add on any error/invalid answer.
-            match reconcile_llm(st, &input.statement, input.subject.as_deref(), &candidates).await {
-                Some(d) => (d, "llm"),
-                None => (Decision::Add, "failed-open"),
-            }
-        }
-    };
 
     // (6) execute.
-    let (action, id, superseded, reconciliation) = match decision {
+    let (action, id, superseded, reconciliation, skip) = match decision {
         Decision::Add => {
             match insert_fact(&st.pool, input, passage_lit.as_deref()).await {
-                Ok(id) => ("add", id, Vec::new(), reconciliation),
+                Ok(id) => ("add", id, Vec::new(), reconciliation, skip),
                 Err(e) => {
                     log_err("observe insert", &e);
                     return Err("insert failed".into());
@@ -104,12 +106,18 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
             }
         }
         Decision::Noop { target } => match noop_update(st, target, input).await {
-            Ok(true) => ("noop", target, Vec::new(), reconciliation),
+            Ok(true) => ("noop", target, Vec::new(), reconciliation, skip),
             Ok(false) => {
                 // target invalidated between candidate lookup and update: the
                 // observation must still land — fail-open add.
                 match insert_fact(&st.pool, input, passage_lit.as_deref()).await {
-                    Ok(id) => ("add", id, Vec::new(), "failed-open"),
+                    Ok(id) => (
+                        "add",
+                        id,
+                        Vec::new(),
+                        "failed-open",
+                        Some(ReconcileSkip::concurrent_invalidation()),
+                    ),
                     Err(e) => {
                         log_err("observe noop-fallback insert", &e);
                         return Err("noop-fallback insert failed".into());
@@ -123,7 +131,7 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
         },
         Decision::Supersede { ids } => {
             match supersede_insert(st, input, passage_lit.as_deref(), &ids).await {
-                Ok((id, superseded)) => ("supersede", id, superseded, reconciliation),
+                Ok((id, superseded)) => ("supersede", id, superseded, reconciliation, skip),
                 Err(e) => {
                     log_err("observe supersede", &e);
                     return Err("supersede failed".into());
@@ -134,10 +142,7 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
 
     // (7) journal — best-effort AFTER commit.
     let journal = journal_append(st, input, action, id, &superseded, reconciliation).await;
-    Ok(json!({
-        "ok": true, "action": action, "id": id, "superseded": superseded,
-        "reconciliation": reconciliation, "journal": journal
-    }))
+    Ok(observe_response_json(action, id, &superseded, reconciliation, skip.as_ref(), journal))
 }
 
 // ---- query enrichment (agent_query) ----------------------------------------
@@ -446,5 +451,75 @@ mod tests {
         for bad in ["", "container:", "shell", "FILE", "file :x"] {
             assert!(!valid_verified_against(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_reconcile_decision_classifies_valid_and_invalid_outputs() {
+        assert_eq!(
+            parse_reconcile_decision(r#"{"action":"add"}"#, &[1, 2]),
+            Ok(Decision::Add)
+        );
+        assert_eq!(
+            parse_reconcile_decision(r#"prefix {"action":"noop","target":2} suffix"#, &[1, 2]),
+            Ok(Decision::Noop { target: 2 })
+        );
+        assert_eq!(
+            parse_reconcile_decision(r#"{"action":"supersede","supersedes":[2,1,2]}"#, &[1, 2]),
+            Ok(Decision::Supersede { ids: vec![2, 1] })
+        );
+        assert_eq!(
+            parse_reconcile_decision("not json", &[1, 2]),
+            Err(ReconcileSkip::llm_invalid_json())
+        );
+        assert_eq!(
+            parse_reconcile_decision(r#"{"action":"noop","target":99}"#, &[1, 2]),
+            Err(ReconcileSkip::llm_invalid_decision())
+        );
+        assert_eq!(
+            parse_reconcile_decision(r#"{"action":"supersede","supersedes":[]}"#, &[1, 2]),
+            Err(ReconcileSkip::llm_invalid_decision())
+        );
+        assert_eq!(
+            parse_reconcile_decision(r#"{"action":"unknown"}"#, &[1, 2]),
+            Err(ReconcileSkip::llm_invalid_decision())
+        );
+    }
+
+    #[test]
+    fn observe_response_includes_persistence_and_retryability_fields() {
+        let exact = observe_response_json("noop", 7, &[], "exact", None, true);
+        assert_eq!(exact["persisted"], true);
+        assert_eq!(exact["reconciliation_skip_reason"], Value::Null);
+        assert_eq!(exact["reconciliation_retryable"], false);
+
+        let no_cfg = observe_response_json(
+            "add",
+            8,
+            &[],
+            "failed-open",
+            Some(&ReconcileSkip::llm_unconfigured()),
+            true,
+        );
+        assert_eq!(no_cfg["persisted"], true);
+        assert_eq!(no_cfg["reconciliation_skip_reason"], "llm_unconfigured");
+        assert_eq!(no_cfg["reconciliation_retryable"], false);
+
+        let timeout = observe_response_json(
+            "add",
+            9,
+            &[],
+            "failed-open",
+            Some(&ReconcileSkip::llm_timeout()),
+            false,
+        );
+        assert_eq!(timeout["persisted"], true);
+        assert_eq!(timeout["reconciliation_skip_reason"], "llm_timeout");
+        assert_eq!(timeout["reconciliation_retryable"], true);
+        assert_eq!(timeout["journal"], false);
+
+        let http_503 = ReconcileSkip::llm_http_error(503);
+        assert!(http_503.retryable);
+        let http_400 = ReconcileSkip::llm_http_error(400);
+        assert!(!http_400.retryable);
     }
 }

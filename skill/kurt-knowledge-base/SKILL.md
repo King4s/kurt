@@ -13,13 +13,14 @@ Kurt is a project knowledge base combining:
 
 ## Via MCP (`kurt mcp serve`)
 
-Available tools (7):
+Available tools (8):
 
 | Tool | Purpose |
 | --- | --- |
 | `kurt_query` | Ask a question and get a composed answer with cited sources (`project` optional) |
 | `kurt_search` | Fast hybrid chunk search (`project` optional; infers project from configured aliases) |
 | `kurt_facts` | Query or list verified facts by `subject`, `project`, or semantic `query` |
+| `kurt_decisions` | Build a compact task decision brief with source, date, version lineage, stale flag, and superseded refs |
 | `kurt_observe` | Record ONE concrete, currently-true fact with `subject` slug and `verified_against` (`file`, `container`, `db`, `api`, `manual`) |
 | `kurt_write` | Write a Markdown note (body only, no frontmatter) under a registered project path |
 | `kurt_projects` | List known projects and stats |
@@ -33,6 +34,7 @@ kurt projects
 kurt query "how does auth deploy?" --project my-app
 kurt search "postgres backup" --project my-app --limit 10
 kurt facts --subject infra/db --limit 20
+kurt decisions "print colors" --project my-app --format md
 kurt observe --statement "Primary Postgres runs version 16" --subject infra/db/primary --verified_against container:postgres --agent my-agent
 kurt write --path my-app/docs/2026-01-15-decision.md --project my-app --description "Auth decision" < body.md
 ```
