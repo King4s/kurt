@@ -182,6 +182,7 @@ fn usage() -> ! {
   kurt reconcile [--project P] [--ids 1,2,3] [--limit N] [--dry-run]
   kurt audit   [--project P] [--stale-days N] [--limit N]
   kurt digest  [--text T | < stdin] [--project P] [--source S] [--max N] [--dry-run]
+  kurt ui      [--port 3118] [--no-open]   (standalone local Sci-Fi HUD)
   kurt hook-context                      (agent pre_llm_call hook, fail-open)
   kurt view    <path>
   kurt list    <term>
@@ -224,6 +225,16 @@ fn main() {
         Err(e) => { eprintln!("{e}"); std::process::exit(1) }
     };
     match args[0].as_str() {
+        "ui" => {
+            let port: u16 = flag(&args, "--port")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3118);
+            let open_browser = !args.iter().any(|x| x == "--no-open");
+            if let Err(e) = kurt_client::ui_server::serve_ui(std::sync::Arc::new(kurt), port, open_browser) {
+                eprintln!("kurt: {e}");
+                std::process::exit(1);
+            }
+        }
         "mcp" => {
             if args.get(1).map(String::as_str) != Some("serve") { usage() }
             let b = KurtBackend { kurt };

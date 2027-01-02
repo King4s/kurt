@@ -8,6 +8,7 @@ pub mod fang_path_scope;
 pub mod hook;
 pub mod http;
 pub mod mcp;
+pub mod ui_server;
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -171,6 +172,20 @@ impl Kurt {
             return Err(format!("HTTP {}", resp.status));
         }
         serde_json::from_str(&resp.text).map_err(|e| format!("invalid JSON response: {e}"))
+    }
+
+    /// Raw loopback-proxy helper used by `kurt ui`; never exposes the API key to callers.
+    pub fn raw_request(&self, method: &str, api_path: &str, body: Option<String>) -> Result<(u16, String), String> {
+        let url = format!("{}{}", self.api, api_path);
+        let resp = http::request(
+            &self.client,
+            method,
+            &url,
+            &[("x-api-key", self.admin_key.as_str()), ("Content-Type", "application/json")],
+            body,
+            Some(Duration::from_secs(60)),
+        )?;
+        Ok((resp.status, resp.text))
     }
 
     pub fn health(&self) -> Result<Value, String> { self.call(Need::Read, "GET", "/health", None) }

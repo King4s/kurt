@@ -69,7 +69,6 @@ cargo run --release -p kurt-api
 ```
 
 Key endpoints:
-- `GET  /ui` (standalone zero-dependency Sci-Fi HUD Command Deck)
 - `GET  /api/agent/telemetry` (corpus, facts, cache hit rate, 14-day query latency & recent feed)
 - `POST /api/agent/digest` (self-learning candidate extraction into `brain_items`)
 - `POST /api/agent/brain/candidates` | `/promote` | `/reject` (admin candidate review inbox)
@@ -117,6 +116,7 @@ kurt observe --statement "Primary DB is Postgres 16" --subject infra/db/primary 
 kurt decisions "print colors" --project my-app --format md
 kurt audit --stale-days 30
 kurt digest --text "Switched Postgres shared_buffers to 1GB." --project my-app --dry-run
+kurt ui --port 3118
 kurt reconcile --dry-run
 kurt retract 42 --reason "obsolete" --superseded-by 99
 kurt verify 99 --verified-against api:health

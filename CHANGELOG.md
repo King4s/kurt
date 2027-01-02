@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.1 — 2027-01-02
+
+### Changed
+- **Standalone local `kurt ui` Command Deck (`crates/kurt-client/src/ui_server.rs`):** Moved the obsidian/cyan SVG HUD out of `kurt-api` into `kurt-client` so `kurt ui [--port 3118] [--no-open]` launches a self-contained loopback-only desktop console with zero login prompt and zero API key exposed to the browser. `kurt-api` remains a pure headless API server.
+
 ## v0.4.0 — 2027-01-02
 
 ### Added
