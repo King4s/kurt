@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.0 — 2027-01-02
+
+### Added
+- **Query-embedding LRU/TTL cache (`crates/kurt-api/src/embed.rs`):** Bounded 256-entry, 5-minute TTL cache with double-checked locking inside the ONNX mutex so repeated queries and concurrent hook requests sharing the same query string only run ONNX inference once.
+- **Sargable scope filtering & project cache (`scope.rs`, `knowledge.rs`, `main.rs`, `agent2.rs`):** Replaced per-row `EXISTS (SELECT 1 FROM unnest(...) WHERE left(lower(...)))` with a `MATERIALIZED scoped_docs` CTE using `lower(d.source_path) = ANY(...) OR lower(d.source_path) LIKE ANY(...)`, plus a 60s cached `agent_projects` loader invalidated on project upsert.
+- **Document deduplication (`dedup_by_doc: true`):** Added optional `dedup_by_doc` flag to `POST /api/agent/knowledge/search`, `--dedup` flag on `kurt search`, and `dedup_by_doc` on `kurt_search` MCP tool.
+- **Orphan document pruning (`crates/kurt-api/src/ingest_prune.rs`):** Auto-ingest and manual ingest now prune DB documents missing from disk under verified ingest roots, protected by root-existence check, `KURT_PRUNE_MAX_DOCS` (default `500`), and >25% ratio safety guard (`force_prune=true` overrides).
+- **Explicit fact lifecycle endpoints (`facts/lifecycle.rs`):** Added admin-only `POST /api/agent/facts/:id/retract` and `POST /api/agent/facts/:id/verify` (with journal entries) plus `kurt retract`/`kurt verify` CLI commands and `kurt_retract`/`kurt_verify` MCP tools.
+- **Retryable observation reconciliation (`facts/reconcile.rs`):** Queues retryable failed-open observations and exposes admin-only `POST /api/agent/observe/reconcile-pending`, `kurt reconcile`, and `kurt_reconcile` MCP tool (supports `dry_run`, explicit `fact_ids`, and duplicate-subject scanning).
+- **Staleness & duplicate-subject audit (`facts/audit.rs`):** Added `POST /api/agent/facts/audit`, `kurt audit`, and `kurt_audit` MCP tool reporting active/stale/missing-embedding counts, stale totals by project, oldest stale facts, and duplicate active subjects.
+- **Unified Brain + Facts recall (`brain_facts.rs`, `brain.rs`):** `POST /api/agent/brain/recall` now optionally merges scope-filtered active facts (default `include_facts: true`) into `kurt-brain-core` ranking and budgeting.
+- **Versioned decision hook (`kurt-client/src/hook.rs`):** `kurt hook-context` now injects compact `/api/agent/decisions` briefs (`vN`, date, `[stale]`, `[replaces #id]`), shares the exact query string with `/knowledge/search` (`dedup_by_doc: true`, `fast: true`), and gates `/brain/recall` behind `KURT_HOOK_INCLUDE_BRAIN=1`.
+- **12 MCP tools (`kurt-client`):** Expanded stdio MCP server from 8 to 12 tools (`kurt_retract`, `kurt_verify`, `kurt_reconcile`, `kurt_audit`).
+- **Fang-Blood CI bundle verification (`scripts/verify_fang_bundle.py`, `.github/workflows/ci.yml`):** Verifies `fang/kurt.bundle-cert.json` schema, exact kernel coverage, SHA-256 digests, proof counts, and invokes `fang-blood cert-bundle --verify` when installed.
+
+### Changed
+- Extracted `crates/kurt-api/src/deepseek.rs` from `main.rs` so every source file remains well under 750 lines.
+
 ## v0.2.1 — 2027-01-02
 
 ### Added

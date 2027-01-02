@@ -283,10 +283,28 @@ pub async fn recall(State(st): State<AppState>, headers: HeaderMap, body: Json<V
         });
     }
 
+    let include_facts = body
+        .get("include_facts")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let budget = RecallBudget {
         max_items: usize_field(&body, "max_items", DEFAULT_MAX_ITEMS),
         max_chars: usize_field(&body, "max_chars", DEFAULT_MAX_CHARS),
     };
+    if include_facts {
+        let fact_limit = (budget.max_items as i64).clamp(4, 32);
+        let fact_cands = crate::brain_facts::recall_fact_candidates(
+            &st,
+            &principal,
+            &allowed_ids,
+            narrowed.as_deref(),
+            &query,
+            &terms,
+            fact_limit,
+        )
+        .await;
+        candidates.extend(fact_cands);
+    }
     let page = select(&principal, &candidates, budget);
 
     Json(json!({

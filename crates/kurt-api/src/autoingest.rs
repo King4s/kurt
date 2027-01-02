@@ -110,7 +110,7 @@ pub fn spawn_auto_ingest(st: crate::AppState) {
                     let st2 = st.clone();
                     let handle = tokio::spawn(async move {
                         let _running = st2.ingest_status.begin();
-                        let res = crate::run_knowledge_ingest(&st2, false, true).await;
+                        let res = crate::run_knowledge_ingest(&st2, false, true, true, false).await;
                         if let Err(e) = &res {
                             crate::log_err("auto-ingest", e);
                         }

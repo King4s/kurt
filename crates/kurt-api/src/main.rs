@@ -15,22 +15,28 @@ mod db;
 mod scope;
 mod chunker;
 mod ingest;
+mod ingest_prune;
 mod live_guard;
 mod agent2;
 mod mdindex;
 mod live_data;
 mod knowledge;
 mod embed;
+mod deepseek;
 mod facts;
 mod autoingest;
 mod query_log;
 mod curator;
 mod forge_hook;
 mod brain;
+mod brain_facts;
 #[allow(dead_code, clippy::all)]
 mod fang_sql_guard;
 #[allow(dead_code, clippy::all)]
 mod fang_path_scope;
+
+pub(crate) use deepseek::{call_deepseek, call_deepseek_detailed, call_deepseek_ranker, DeepSeekError};
+use deepseek::semantic_rank;
 
 use auth::{AgentAuth, AgentContext};
 use axum::{
@@ -65,6 +71,44 @@ pub(crate) struct AppState {
     // Authenticated Forgejo delivery IDs are reserved before a fact is
     // persisted, preventing concurrent/replayed webhooks from repeating work.
     pub(crate) forge_delivery_dedupe: Arc<forge_hook::DeliveryDeduper>,
+    // Bounded FIFO queue of fact IDs whose observation failed-open with a
+    // retryable reconciliation error, drained by POST /observe/reconcile-pending.
+    pub(crate) pending_reconcile: Arc<std::sync::Mutex<std::collections::VecDeque<i64>>>,
+}
+
+const PENDING_RECONCILE_CAP: usize = 512;
+
+impl AppState {
+    pub(crate) fn enqueue_pending_reconcile(&self, id: i64) {
+        if id <= 0 {
+            return;
+        }
+        if let Ok(mut q) = self.pending_reconcile.lock() {
+            if !q.contains(&id) {
+                while q.len() >= PENDING_RECONCILE_CAP {
+                    q.pop_front();
+                }
+                q.push_back(id);
+            }
+        }
+    }
+
+    pub(crate) fn drain_pending_reconcile(&self, max: usize) -> Vec<i64> {
+        let mut out = Vec::new();
+        if let Ok(mut q) = self.pending_reconcile.lock() {
+            for _ in 0..max {
+                match q.pop_front() {
+                    Some(id) => out.push(id),
+                    None => break,
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn pending_reconcile_len(&self) -> usize {
+        self.pending_reconcile.lock().map(|q| q.len()).unwrap_or(0)
+    }
 }
 
 pub(crate) fn err(code: StatusCode, msg: &str) -> Response {
@@ -87,211 +131,6 @@ pub(crate) fn require_admin(st: &AppState, headers: &HeaderMap) -> Result<AgentC
         return Err(err(StatusCode::FORBIDDEN, "Administrative agent key required"));
     }
     Ok(ctx)
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum DeepSeekError {
-    Unconfigured,
-    Timeout,
-    Transport(String),
-    HttpStatus(u16),
-    InvalidBody(String),
-}
-
-impl DeepSeekError {
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Unconfigured => "AI gateway is not configured".to_string(),
-            Self::Timeout => "AI gateway request timed out".to_string(),
-            Self::Transport(e) => e.clone(),
-            Self::HttpStatus(code) => format!("AI gateway returned HTTP {code}"),
-            Self::InvalidBody(e) => format!("invalid JSON from AI gateway: {e}"),
-        }
-    }
-}
-
-// callDeepSeekDetailed -> ai-gateway /api/ai/internal/agent-query, returns .answer
-// with typed error categories so fail-open callers can report exact skip reasons.
-pub(crate) async fn call_deepseek_detailed(
-    st: &AppState,
-    system: &str,
-    user: &str,
-) -> Result<String, DeepSeekError> {
-    if st.cfg.ai_gateway_url.trim().is_empty() || st.cfg.ai_gateway_service_key.trim().is_empty() {
-        return Err(DeepSeekError::Unconfigured);
-    }
-    let url = format!("{}/api/ai/internal/agent-query", st.cfg.ai_gateway_url);
-    let resp = st
-        .http
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("x-service-key", &st.cfg.ai_gateway_service_key)
-        .json(&json!({ "system": system, "user": user, "model": st.cfg.deepseek_model }))
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                DeepSeekError::Timeout
-            } else {
-                DeepSeekError::Transport(e.to_string())
-            }
-        })?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(DeepSeekError::HttpStatus(status.as_u16()));
-    }
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|e| DeepSeekError::InvalidBody(e.to_string()))?;
-    Ok(v.get("answer").and_then(|a| a.as_str()).unwrap_or("").to_string())
-}
-
-// callDeepSeek -> ai-gateway /api/ai/internal/agent-query, returns .answer
-pub(crate) async fn call_deepseek(st: &AppState, system: &str, user: &str) -> Result<String, String> {
-    call_deepseek_detailed(st, system, user)
-        .await
-        .map_err(|e| e.message())
-}
-
-// semanticRank — batches of 10, asks the model for a {"ranking":[...]} order.
-// Best-effort: on any error the batch keeps keyword order (matches Node fallback).
-async fn semantic_rank(st: &AppState, query: &str, hits: Vec<scope::SearchHit>) -> Vec<scope::SearchHit> {
-    if st.cfg.disable_semantic_ranking || hits.is_empty() {
-        return hits;
-    }
-    // KURT_RERANKER=local[-jina|-bge]: local cross-encoder on the fused top-20
-    // instead of DeepSeek (DeepSeek then only composes the answer). Any failure
-    // silently keeps the incoming (RRF/keyword) order.
-    if embed::local_rerank_enabled() {
-        return local_rerank_hits(query, hits).await;
-    }
-    let mut out: Vec<scope::SearchHit> = Vec::new();
-    let mut idxs: Vec<scope::SearchHit> = hits;
-    let batch_size = 10;
-    // process in batches, preserving Node semantics closely enough for ordering
-    let mut i = 0;
-    while i < idxs.len() {
-        let end = (i + batch_size).min(idxs.len());
-        let batch: Vec<&scope::SearchHit> = idxs[i..end].iter().collect();
-        let texts: Vec<String> = batch
-            .iter()
-            .enumerate()
-            .map(|(j, c)| {
-                let hp = if c.heading_path.is_empty() { "Top" } else { &c.heading_path };
-                let t: String = c.chunk_text.chars().take(500).collect();
-                format!("[{j}] {hp}:\n{t}")
-            })
-            .collect();
-        let prompt = format!(
-            "Rank these documentation chunks by relevance to the query. Return JSON array of indices ordered by relevance (most relevant first). Only include relevant indices.\n\nQuery: \"{}\"\n\nChunks:\n{}\n\nReturn ONLY: {{\"ranking\": [0, 2, 1, ...]}}",
-            query,
-            texts.join("\n\n---\n\n")
-        );
-        let ranked_order: Option<Vec<usize>> = call_deepseek_ranker(st, &prompt).await.ok();
-        match ranked_order {
-            Some(order) => {
-                let mut taken = vec![false; batch.len()];
-                // push in ranked order
-                let base = i;
-                for k in order {
-                    if k < batch.len() && !taken[k] {
-                        taken[k] = true;
-                        out.push(clone_hit(&idxs[base + k]));
-                    }
-                }
-                // Node only appends ranked indices; unranked chunks in the batch are dropped
-                // from the ranked list. To stay safe (never lose a keyword hit), append leftovers.
-                for (k, was) in taken.iter().enumerate() {
-                    if !was {
-                        out.push(clone_hit(&idxs[base + k]));
-                    }
-                }
-            }
-            None => {
-                for h in &idxs[i..end] {
-                    out.push(clone_hit(h));
-                }
-            }
-        }
-        i = end;
-    }
-    idxs.clear();
-    out
-}
-
-/// Local cross-encoder rerank of the top-20 hits; tail keeps its order.
-/// Reranked-but-unlisted and beyond-20 hits are appended (never lose a hit).
-async fn local_rerank_hits(query: &str, hits: Vec<scope::SearchHit>) -> Vec<scope::SearchHit> {
-    let top_n = hits.len().min(20);
-    let docs: Vec<String> = hits[..top_n]
-        .iter()
-        .map(|c| {
-            let hp = if c.heading_path.is_empty() { "Top" } else { &c.heading_path };
-            let t: String = c.chunk_text.chars().take(500).collect();
-            format!("{hp}:\n{t}")
-        })
-        .collect();
-    match embed::rerank_local(query.to_string(), docs).await {
-        Some(order) => {
-            let mut out: Vec<scope::SearchHit> = Vec::with_capacity(hits.len());
-            let mut taken = vec![false; top_n];
-            for k in order {
-                if k < top_n && !taken[k] {
-                    taken[k] = true;
-                    out.push(clone_hit(&hits[k]));
-                }
-            }
-            for (k, was) in taken.iter().enumerate() {
-                if !was {
-                    out.push(clone_hit(&hits[k]));
-                }
-            }
-            out.extend(hits.into_iter().skip(top_n));
-            out
-        }
-        None => hits, // silent fallback: keep fused (RRF) order
-    }
-}
-
-fn clone_hit(h: &scope::SearchHit) -> scope::SearchHit {
-    scope::SearchHit {
-        source_path: h.source_path.clone(),
-        heading_path: h.heading_path.clone(),
-        chunk_text: h.chunk_text.clone(),
-    }
-}
-
-pub(crate) async fn call_deepseek_ranker(st: &AppState, prompt: &str) -> Result<Vec<usize>, String> {
-    let url = format!("{}/api/ai/internal/agent-query", st.cfg.ai_gateway_url);
-    let resp = st
-        .http
-        .post(&url)
-        .header("x-service-key", &st.cfg.ai_gateway_service_key)
-        .json(&json!({
-            "system": "You rank document chunks by relevance. Return ONLY valid JSON. No explanation.",
-            "user": prompt,
-            "model": st.cfg.deepseek_model
-        }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let answer = v.get("answer").and_then(|a| a.as_str()).unwrap_or("");
-    let parsed: Value = serde_json::from_str(answer)
-        .or_else(|_| {
-            // extract first {...}
-            if let (Some(s), Some(e)) = (answer.find('{'), answer.rfind('}')) {
-                serde_json::from_str(&answer[s..=e])
-            } else {
-                // "" is guaranteed invalid JSON (EOF), so this always yields Err —
-                // unlike "null", which parses successfully and made unwrap_err panic
-                serde_json::from_str::<Value>("")
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    let ranking = parsed.get("ranking").and_then(|r| r.as_array()).cloned().unwrap_or_default();
-    Ok(ranking.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).collect())
 }
 
 // ---- handlers ----
@@ -513,16 +352,15 @@ async fn agent_context(State(st): State<AppState>, headers: HeaderMap, Query(q):
         }
     };
     let limit: i64 = q.get("limit").and_then(|s| s.parse().ok()).filter(|v: &i64| *v >= 1).map(|v| v.min(24)).unwrap_or(8);
-    // getKurtContext SQL (verbatim)
+    let like_patterns = scope::scope_like_patterns(&scope.source_prefixes);
     let rows = sqlx::query(
         r#"SELECT d.id, d.source_path, d.title, d.category, d.language, d.tags, d.updated_at,
       string_agg(c.chunk_text, E'\n\n' ORDER BY c.chunk_index) AS content,
       CASE WHEN lower(d.source_path) ~ '(^|/)(releases?|backups?|artifacts?|archives?)(/|$)' THEN 1 ELSE 0 END AS archive_rank
     FROM agent_knowledge.documents d
     JOIN agent_knowledge.chunks c ON c.doc_id = d.id
-    WHERE EXISTS (SELECT 1 FROM unnest($1::text[]) AS scope_prefix
-        WHERE lower(d.source_path) = scope_prefix
-           OR left(lower(d.source_path), char_length(scope_prefix) + 1) = scope_prefix || '/')
+    WHERE (lower(d.source_path) = ANY($1::text[])
+           OR lower(d.source_path) LIKE ANY($4::text[]))
       AND (cardinality($2::text[]) = 0 OR d.tags ?| $2::text[])
       AND lower(d.source_path) !~ '(^|/)(releases?|backups?|artifacts?|archives?)(/|$)'
     GROUP BY d.id, d.source_path, d.title, d.category, d.language, d.tags, d.updated_at
@@ -532,6 +370,7 @@ async fn agent_context(State(st): State<AppState>, headers: HeaderMap, Query(q):
     .bind(&scope.source_prefixes)
     .bind(&scope.tags)
     .bind(limit)
+    .bind(&like_patterns)
     .fetch_all(&st.pool)
     .await;
     let rows = match rows {
@@ -681,6 +520,7 @@ async fn main() {
             forge_delivery_ttl,
             forge_delivery_capacity,
         )),
+        pending_reconcile: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
     };
 
     // Warm the local embedding model off the request path (~6s load; first-ever
@@ -700,6 +540,7 @@ async fn main() {
         .route("/api/agent/write", post(agent_write))
         .route("/api/agent/delete", post(agent_delete))
         .route("/api/agent/observe", post(facts::agent_observe))
+        .route("/api/agent/observe/reconcile-pending", post(facts::agent_reconcile_pending))
         // Forgejo-webhook: HMAC-auth (ingen x-api-key — Forgejo kan ikke sende
         // den; se forge_hook.rs). Body-cap 1MB håndhæves allerede ved extract.
         .route(
@@ -708,6 +549,9 @@ async fn main() {
                 .layer(axum::extract::DefaultBodyLimit::max(forge_hook::MAX_BODY_BYTES)),
         )
         .route("/api/agent/facts", post(facts::agent_facts))
+        .route("/api/agent/facts/audit", post(facts::agent_facts_audit))
+        .route("/api/agent/facts/:id/retract", post(facts::agent_fact_retract))
+        .route("/api/agent/facts/:id/verify", post(facts::agent_fact_verify))
         .route("/api/agent/decisions", post(facts::agent_decisions))
         // Kurt Brain: shared, access-scoped project memory (migrations 0006/0007).
         .route("/api/agent/brain/recall", post(brain::recall))

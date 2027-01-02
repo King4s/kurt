@@ -140,7 +140,12 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
         }
     };
 
-    // (7) journal — best-effort AFTER commit.
+    // (7) enqueue retryable failed-open observations for later reconciliation.
+    if reconciliation == "failed-open" && skip.as_ref().is_some_and(|s| s.retryable) {
+        st.enqueue_pending_reconcile(id);
+    }
+
+    // (8) journal — best-effort AFTER commit.
     let journal = journal_append(st, input, action, id, &superseded, reconciliation).await;
     Ok(observe_response_json(action, id, &superseded, reconciliation, skip.as_ref(), journal))
 }

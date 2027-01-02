@@ -224,6 +224,7 @@ pub async fn projects_post(State(st): State<AppState>, headers: HeaderMap, body:
     if name.is_empty() { return err(StatusCode::BAD_REQUEST, "name required"); }
     match upsert_project(&st, &body, true).await {
         Ok(id) => {
+            crate::scope::invalidate_project_cache();
             if body.get("mark_crawled").and_then(|v| v.as_bool()).unwrap_or(false) {
                 let _ = sqlx::query("UPDATE agent_projects SET last_crawled_at=NOW() WHERE id=$1").bind(id).execute(&st.pool).await;
             }

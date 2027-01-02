@@ -236,3 +236,98 @@ fn mcp_decisions_infers_alias_deterministically() {
     assert_eq!(reqs[0].1["project"], "Apple");
     assert_eq!(reqs[0].1["limit"], 5);
 }
+
+#[test]
+fn cli_search_fast_dedup_and_lifecycle_routes() {
+    let stub = start_stub(5);
+
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["search", "notes", "--fast", "--dedup", "--limit", "5"])
+        .output()
+        .expect("run kurt search --fast --dedup");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["retract", "42", "--reason", "obsolete", "--superseded-by", "99"])
+        .output()
+        .expect("run kurt retract");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["verify", "99", "--verified-against", "api:health", "--confidence", "0.95"])
+        .output()
+        .expect("run kurt verify");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["reconcile", "--project", "apple", "--ids", "1,2", "--limit", "10", "--dry-run"])
+        .output()
+        .expect("run kurt reconcile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args(["audit", "--project", "apple", "--stale-days", "14", "--limit", "15"])
+        .output()
+        .expect("run kurt audit");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let reqs = stub.reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 5);
+    assert_eq!(reqs[0].0, "/api/agent/knowledge/search");
+    assert_eq!(reqs[0].1["fast"], true);
+    assert_eq!(reqs[0].1["dedup_by_doc"], true);
+    assert_eq!(reqs[1].0, "/api/agent/facts/42/retract");
+    assert_eq!(reqs[1].1["reason"], "obsolete");
+    assert_eq!(reqs[1].1["superseded_by"], 99);
+    assert_eq!(reqs[2].0, "/api/agent/facts/99/verify");
+    assert_eq!(reqs[2].1["verified_against"], "api:health");
+    assert_eq!(reqs[3].0, "/api/agent/observe/reconcile-pending");
+    assert_eq!(reqs[3].1["project"], "Orchard Team");
+    assert_eq!(reqs[3].1["fact_ids"], json!([1, 2]));
+    assert_eq!(reqs[3].1["dry_run"], true);
+    assert_eq!(reqs[4].0, "/api/agent/facts/audit");
+    assert_eq!(reqs[4].1["project"], "Orchard Team");
+    assert_eq!(reqs[4].1["stale_days"], 14);
+    assert_eq!(reqs[4].1["limit"], 15);
+}
+
+#[test]
+fn mcp_exposes_12_tools_and_dispatches_audit() {
+    let stub = start_stub(1);
+    let mut child = kurt_cmd(&stub, "{}")
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn kurt mcp serve");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kurt_audit","arguments":{"stale_days":30}}})
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().expect("wait kurt mcp serve");
+    assert!(out.status.success());
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["result"]["tools"].as_array().unwrap().len(), 12);
+
+    let reqs = stub.reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0, "/api/agent/facts/audit");
+    assert_eq!(reqs[0].1["stale_days"], 30);
+}

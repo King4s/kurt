@@ -79,37 +79,42 @@ async fn full_keyword_search(
         return Ok(vec![]);
     }
     let or_query = scope::OR_QUERY;
-    let mut common: Vec<String> = vec![
+    let mut doc_filters: Vec<String> = vec![
         "lower(d.source_path) !~ '(^|/)(releases?|backups?|artifacts?|archives?)(/|$)'".to_string(),
     ];
     let mut idx = 1; // $1 = query
     let has_tags = !tags.is_empty();
     if has_tags {
         idx += 1;
-        common.push(format!("d.tags ?| ${idx}::text[]"));
+        doc_filters.push(format!("d.tags ?| ${idx}::text[]"));
     }
     idx += 1;
     let prefix_param = idx;
-    common.push(format!(
-        "EXISTS (\n    SELECT 1 FROM unnest(${prefix_param}::text[]) AS scope_prefix\n    WHERE lower(d.source_path) = scope_prefix\n       OR left(\n         lower(d.source_path),\n         char_length(scope_prefix) + 1\n       ) = scope_prefix || '/'\n  )"
+    idx += 1;
+    let like_param = idx;
+    doc_filters.push(format!(
+        "(lower(d.source_path) = ANY(${prefix_param}::text[]) OR lower(d.source_path) LIKE ANY(${like_param}::text[]))"
     ));
     let has_cat = !category.is_empty();
     if has_cat {
         idx += 1;
-        common.push(format!("d.category = ${idx}"));
+        doc_filters.push(format!("d.category = ${idx}"));
     }
     let has_lang = !language.is_empty();
     if has_lang {
         idx += 1;
-        common.push(format!("d.language = ${idx}"));
+        doc_filters.push(format!("d.language = ${idx}"));
     }
-    let filters = common.join("\n      AND ");
+    let scoped_cte = format!(
+        "scoped_docs AS MATERIALIZED (\n  SELECT d.id, d.source_path, d.title, d.category, d.language, d.tags\n  FROM agent_knowledge.documents d\n  WHERE {}\n)",
+        doc_filters.join("\n    AND ")
+    );
     let keyword_expr = format!(
         "ts_rank(c.tsv, {or_query})\n             + (CASE WHEN c.tsv @@ plainto_tsquery('simple', $1) THEN 1 ELSE 0 END)"
     );
     let sql = match query_embedding {
         None => format!(
-            "SELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n           {keyword_expr}\n             AS keyword_score,\n           d.source_path, d.title, d.category, d.language, d.tags\n    FROM agent_knowledge.chunks c\n    JOIN agent_knowledge.documents d ON d.id = c.doc_id\n    WHERE c.tsv @@ {or_query}\n      AND {filters}\n    ORDER BY keyword_score DESC\n    LIMIT {sql_limit}"
+            "WITH {scoped_cte}\nSELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n           {keyword_expr}\n             AS keyword_score,\n           d.source_path, d.title, d.category, d.language, d.tags\n    FROM agent_knowledge.chunks c\n    JOIN scoped_docs d ON d.id = c.doc_id\n    WHERE c.tsv @@ {or_query}\n    ORDER BY keyword_score DESC\n    LIMIT {sql_limit}"
         ),
         Some(_) => {
             idx += 1;
@@ -117,15 +122,16 @@ async fn full_keyword_search(
             let k = scope::RRF_K;
             let n = scope::RRF_CANDIDATES.max(sql_limit);
             format!(
-                "WITH fts AS (\n  SELECT c.id,\n         {keyword_expr} AS score,\n         row_number() OVER (ORDER BY {keyword_expr} DESC, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.tsv @@ {or_query}\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n), vec AS (\n  SELECT c.id,\n         row_number() OVER (ORDER BY c.embedding <=> ${emb_param}::vector, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN agent_knowledge.documents d ON d.id = c.doc_id\n  WHERE c.embedding IS NOT NULL\n    AND {filters}\n  ORDER BY r\n  LIMIT {n}\n)\nSELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n       COALESCE(fts.score, 0)::float8 AS keyword_score,\n       COALESCE(1.0::float8/({k}+fts.r), 0)\n         + COALESCE(1.0::float8/({k}+vec.r), 0) AS rrf_score,\n       d.source_path, d.title, d.category, d.language, d.tags\nFROM fts\nFULL OUTER JOIN vec ON vec.id = fts.id\nJOIN agent_knowledge.chunks c ON c.id = COALESCE(fts.id, vec.id)\nJOIN agent_knowledge.documents d ON d.id = c.doc_id\nORDER BY rrf_score DESC, c.id\nLIMIT {sql_limit}"
+                "WITH {scoped_cte}, fts AS (\n  SELECT c.id,\n         {keyword_expr} AS score,\n         row_number() OVER (ORDER BY {keyword_expr} DESC, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN scoped_docs d ON d.id = c.doc_id\n  WHERE c.tsv @@ {or_query}\n  ORDER BY r\n  LIMIT {n}\n), vec AS (\n  SELECT c.id,\n         row_number() OVER (ORDER BY c.embedding <=> ${emb_param}::vector, c.id) AS r\n  FROM agent_knowledge.chunks c\n  JOIN scoped_docs d ON d.id = c.doc_id\n  WHERE c.embedding IS NOT NULL\n  ORDER BY r\n  LIMIT {n}\n)\nSELECT c.id, c.doc_id, c.chunk_text, c.heading_path, c.chunk_hash,\n       COALESCE(fts.score, 0)::float8 AS keyword_score,\n       COALESCE(1.0::float8/({k}+fts.r), 0)\n         + COALESCE(1.0::float8/({k}+vec.r), 0) AS rrf_score,\n       d.source_path, d.title, d.category, d.language, d.tags\nFROM fts\nFULL OUTER JOIN vec ON vec.id = fts.id\nJOIN agent_knowledge.chunks c ON c.id = COALESCE(fts.id, vec.id)\nJOIN scoped_docs d ON d.id = c.doc_id\nORDER BY rrf_score DESC, c.id\nLIMIT {sql_limit}"
             )
         }
     };
+    let like_patterns = scope::scope_like_patterns(source_prefixes);
     let mut q = sqlx::query(&sql).bind(trimmed);
     if has_tags {
         q = q.bind(tags.to_vec());
     }
-    q = q.bind(source_prefixes.to_vec());
+    q = q.bind(source_prefixes.to_vec()).bind(like_patterns);
     if has_cat {
         q = q.bind(category.to_string());
     }
@@ -237,6 +243,17 @@ async fn semantic_scores(st: &AppState, query: &str, top: &[&Cand]) -> HashMap<i
     scores
 }
 
+fn dedup_ranked_by_doc(
+    ranked: Vec<(usize, f64, f64)>,
+    cands: &[Cand],
+) -> Vec<(usize, f64, f64)> {
+    let mut seen = std::collections::HashSet::new();
+    ranked
+        .into_iter()
+        .filter(|(i, _, _)| seen.insert(cands[*i].doc_id))
+        .collect()
+}
+
 fn result_item(c: &Cand, semantic: f64, hybrid: f64) -> Value {
     json!({
         "id": c.id,
@@ -270,6 +287,10 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
     let category = body.get("category").and_then(|v| v.as_str()).unwrap_or("");
     let language = body.get("language").and_then(|v| v.as_str()).unwrap_or("");
     let fast = body.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dedup_by_doc = body
+        .get("dedup_by_doc")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let (limit, offset, sql_limit) = clamp_search_window(
         body.get("limit").and_then(|v| v.as_u64()),
         body.get("offset").and_then(|v| v.as_u64()),
@@ -372,6 +393,13 @@ pub async fn knowledge_search(State(st): State<AppState>, headers: HeaderMap, bo
             .collect();
     }
 
+    let ranked = if dedup_by_doc {
+        dedup_ranked_by_doc(ranked, &cands)
+    } else {
+        ranked
+    };
+    let total = if dedup_by_doc { ranked.len() } else { total };
+
     // Fase 4: fire-and-forget query-log. top_score = topkandidatens rangerings-
     // score (hybrid naar semantisk ranking koerte, ellers rank_score/RRF) —
     // uafhaengig af offset/limit-pagineringen.
@@ -460,5 +488,33 @@ mod tests {
         assert_eq!(clamp_search_window(Some(500), Some(0)), (50, 0, 50));
         assert_eq!(clamp_search_window(Some(30), Some(60)), (30, 60, 90));
         assert_eq!(clamp_search_window(Some(50), Some(999)), (50, 200, 250));
+    }
+
+    #[test]
+    fn dedup_ranked_by_doc_keeps_best_chunk_per_document() {
+        let mk = |id, doc_id| Cand {
+            id,
+            doc_id,
+            chunk_text: String::new(),
+            heading_path: String::new(),
+            keyword_score: 0.0,
+            rank_score: 0.0,
+            source_path: String::new(),
+            title: None,
+            category: None,
+            language: None,
+            tags: vec![],
+        };
+        let cands = vec![mk(1, 10), mk(2, 10), mk(3, 20), mk(4, 10), mk(5, 30)];
+        let ranked = vec![
+            (0, 0.9, 0.9),
+            (1, 0.8, 0.8),
+            (2, 0.7, 0.7),
+            (3, 0.6, 0.6),
+            (4, 0.5, 0.5),
+        ];
+        let deduped = dedup_ranked_by_doc(ranked, &cands);
+        let picked: Vec<usize> = deduped.into_iter().map(|(i, _, _)| cands[i].id as usize).collect();
+        assert_eq!(picked, vec![1, 3, 5]);
     }
 }

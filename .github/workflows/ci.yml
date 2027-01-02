@@ -18,5 +18,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: Run benchmark harness self-test
         run: python3 benchmarks/eval_search_quality.py --self-test --kurt-bin target/debug/kurt
+      - name: Verify Fang-Blood certificate bundle
+        run: python3 scripts/verify_fang_bundle.py
       - name: Run strict Clippy checks
         run: cargo clippy --workspace --all-targets -- -D warnings

@@ -442,7 +442,7 @@ fn spawn_md_ingest(st: AppState) {
         match st.ingest_lock.try_lock() {
             Ok(_guard) => {
                 let _running = st.ingest_status.begin();
-                let res = crate::run_knowledge_ingest(&st, false, true).await;
+                let res = crate::run_knowledge_ingest(&st, false, true, false, false).await;
                 if let Err(e) = &res {
                     log_err("forge-hook ingest", e);
                 }

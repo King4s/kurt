@@ -184,12 +184,29 @@ impl Kurt {
     }
 
     pub fn search(&self, query: &str, project: Option<&str>, limit: Option<i64>) -> Result<Value, String> {
+        self.search_with_options(query, project, limit, false, false)
+    }
+
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        limit: Option<i64>,
+        fast: bool,
+        dedup_by_doc: bool,
+    ) -> Result<Value, String> {
         let mut b = json!({ "query": query });
         if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
             b["project"] = json!(p);
         }
         if let Some(l) = limit {
             b["limit"] = json!(l);
+        }
+        if fast {
+            b["fast"] = json!(true);
+        }
+        if dedup_by_doc {
+            b["dedup_by_doc"] = json!(true);
         }
         self.call(Need::Read, "POST", "/knowledge/search", Some(b))
     }
@@ -213,6 +230,85 @@ impl Kurt {
 
     pub fn observe(&self, body: Value) -> Result<Value, String> {
         self.call(Need::Admin, "POST", "/observe", Some(body))
+    }
+
+    pub fn retract_fact(
+        &self,
+        id: i64,
+        reason: Option<&str>,
+        superseded_by: Option<i64>,
+        agent: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut b = json!({});
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            b["reason"] = json!(r);
+        }
+        if let Some(sb) = superseded_by {
+            b["superseded_by"] = json!(sb);
+        }
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty()) {
+            b["agent"] = json!(a);
+        }
+        self.call(Need::Admin, "POST", &format!("/facts/{id}/retract"), Some(b))
+    }
+
+    pub fn verify_fact(
+        &self,
+        id: i64,
+        verified_against: Option<&str>,
+        confidence: Option<f64>,
+        agent: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut b = json!({});
+        if let Some(v) = verified_against.map(str::trim).filter(|s| !s.is_empty()) {
+            b["verified_against"] = json!(v);
+        }
+        if let Some(c) = confidence {
+            b["confidence"] = json!(c);
+        }
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty()) {
+            b["agent"] = json!(a);
+        }
+        self.call(Need::Admin, "POST", &format!("/facts/{id}/verify"), Some(b))
+    }
+
+    pub fn reconcile_pending(
+        &self,
+        fact_ids: Option<Vec<i64>>,
+        project: Option<&str>,
+        limit: Option<i64>,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        let mut b = json!({ "dry_run": dry_run });
+        if let Some(ids) = fact_ids.filter(|v| !v.is_empty()) {
+            b["fact_ids"] = json!(ids);
+        }
+        if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+            b["project"] = json!(p);
+        }
+        if let Some(l) = limit {
+            b["limit"] = json!(l);
+        }
+        self.call(Need::Admin, "POST", "/observe/reconcile-pending", Some(b))
+    }
+
+    pub fn facts_audit(
+        &self,
+        project: Option<&str>,
+        stale_days: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<Value, String> {
+        let mut b = json!({});
+        if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+            b["project"] = json!(p);
+        }
+        if let Some(d) = stale_days {
+            b["stale_days"] = json!(d);
+        }
+        if let Some(l) = limit {
+            b["limit"] = json!(l);
+        }
+        self.call(Need::Read, "POST", "/facts/audit", Some(b))
     }
 
     pub fn decisions(

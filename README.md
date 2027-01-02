@@ -10,7 +10,7 @@ It combines hybrid Markdown RAG (`pgvector` + full-text search), a bi-temporal v
 crates/
   kurt-brain-core/   Pure domain rules (scope isolation, idempotency, supersession, bounded recall)
   kurt-api/          Rust/Axum HTTP API, PostgreSQL + pgvector, local ONNX embeddings, guarded read-only live SQL
-  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (8 tools), and concurrent `hook-context`
+  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (12 tools), and concurrent `hook-context`
 fang/                5 formally verified `#[total]` Fang kernels + SHA-256 proof certificates
 skill/               Agent-agnostic `SKILL.md` for using Kurt via MCP or CLI
 ```
@@ -72,13 +72,17 @@ Key endpoints:
 - `GET  /api/agent/health`
 - `GET  /api/agent/projects`
 - `POST /api/agent/query`
-- `POST /api/agent/knowledge/search`
+- `POST /api/agent/knowledge/search` (supports `"fast": true` and `"dedup_by_doc": true`)
 - `POST /api/agent/write`
 - `POST /api/agent/observe` (returns `persisted`, `reconciliation_skip_reason`, `reconciliation_retryable` alongside `action`/`id`/`superseded`/`reconciliation`)
+- `POST /api/agent/observe/reconcile-pending` (replay reconciliation for failed-open observations and duplicate subjects)
 - `POST /api/agent/facts` (supports optional `"stale_only": true` for oldest-first stale review)
+- `POST /api/agent/facts/audit` (stale counts by project, oldest stale facts, and duplicate active subjects)
+- `POST /api/agent/facts/:id/retract` (invalidate a fact with optional reason / `superseded_by`)
+- `POST /api/agent/facts/:id/verify` (re-verify an active fact by ID)
 - `POST /api/agent/decisions` (compact task decision brief with `version`, `source`, `observed_at`, `stale`, `supersedes`, and `brief_markdown`)
 - `POST /api/agent/brain/capture`
-- `POST /api/agent/brain/recall`
+- `POST /api/agent/brain/recall` (merges scoped active facts when `include_facts` is true, default `true`)
 - `POST /api/agent/brain/receipt`
 - `POST /api/agent/forge-hook` (HMAC-SHA256 verified Forgejo/Gitea webhook)
 
@@ -107,6 +111,10 @@ kurt health
 kurt query "how does auth deploy?" --project app
 kurt observe --statement "Primary DB is Postgres 16" --subject infra/db/primary --verified_against container:postgres
 kurt decisions "print colors" --project my-app --format md
+kurt audit --stale-days 30
+kurt reconcile --dry-run
+kurt retract 42 --reason "obsolete" --superseded-by 99
+kurt verify 99 --verified-against api:health
 kurt mcp serve
 kurt hook-context < hook_payload.json
 ```

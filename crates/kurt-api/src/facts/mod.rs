@@ -546,7 +546,13 @@ async fn journal_append(
 }
 
 
+mod audit;
 mod decisions;
+mod lifecycle;
+mod reconcile;
 mod routes;
+pub use audit::agent_facts_audit;
 pub use decisions::agent_decisions;
+pub use lifecycle::{agent_fact_retract, agent_fact_verify};
+pub use reconcile::agent_reconcile_pending;
 pub use routes::*;

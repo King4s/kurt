@@ -157,11 +157,26 @@ fn build_search_body(mode: u8, query: &str, project: Option<&str>) -> Option<Val
     if mode != 2 {
         return None;
     }
-    let mut sb = json!({ "query": query, "limit": 3, "fast": true });
+    let mut sb = json!({
+        "query": query,
+        "limit": 3,
+        "fast": true,
+        "dedup_by_doc": true,
+    });
     if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
         sb["project"] = json!(p);
     }
     Some(sb)
+}
+
+fn include_brain_from_env() -> bool {
+    matches!(
+        std::env::var("KURT_HOOK_INCLUDE_BRAIN")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -173,6 +188,56 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         out.push_str("...");
         out
     }
+}
+
+fn format_decisions(v: &Value, max_items: usize) -> Vec<String> {
+    let arr = v
+        .get("decisions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in arr.into_iter().take(max_items) {
+        let id = item.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let subj = item
+            .get("subject")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("`{s}`"))
+            .unwrap_or_else(|| format!("#{id}"));
+        let stmt = item.get("statement").and_then(Value::as_str).unwrap_or("");
+        if stmt.trim().is_empty() {
+            continue;
+        }
+        let ver = item.get("version").and_then(Value::as_i64).unwrap_or(1);
+        let date = item
+            .get("observed_at")
+            .and_then(Value::as_str)
+            .map(|s| s.chars().take(10).collect::<String>())
+            .unwrap_or_default();
+        let stale = item
+            .get("stale")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let stale_tag = if stale { " [stale]" } else { "" };
+        let replaces_tag = item
+            .get("supersedes")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|prev| prev.get("id").and_then(Value::as_i64))
+            .map(|pid| format!(" [replaces #{pid}]"))
+            .unwrap_or_default();
+        let meta = if date.is_empty() {
+            format!("v{ver}")
+        } else {
+            format!("v{ver}, {date}")
+        };
+        out.push(format!(
+            "- {subj} ({meta}){stale_tag}{replaces_tag}: {}",
+            truncate_chars(stmt, 180)
+        ));
+    }
+    out
 }
 
 fn format_facts(v: &Value, max_items: usize) -> Vec<String> {
@@ -275,22 +340,34 @@ pub fn run_hook_context(kurt: &Kurt) -> Option<String> {
 
     let project = infer_project(msg).or_else(|| profile_project(profile));
 
-    let q_facts = truncate_chars(msg, 240);
-    let q_search = truncate_chars(msg, 200);
-    let mut fb = json!({ "query": q_facts, "limit": 5 });
+    // Share the exact same query string between /decisions and /knowledge/search
+    // so the server's query-embedding LRU cache hits 100% on the concurrent call.
+    let q_shared = truncate_chars(msg, 200);
+    let mut db = json!({ "topic": q_shared, "limit": 5 });
     if let Some(ref p) = project {
-        fb["project"] = json!(p);
+        db["project"] = json!(p);
     }
-    let rb = json!({ "query": q_facts, "max_items": 3, "max_chars": 800 });
-    let search_body = build_search_body(mode, &q_search, project.as_deref());
+    let include_brain = include_brain_from_env();
+    let brain_body = if include_brain {
+        Some(json!({ "query": q_shared, "max_items": 3, "max_chars": 800 }))
+    } else {
+        None
+    };
+    let search_body = build_search_body(mode, &q_shared, project.as_deref());
 
-    let (facts_res, brain_res, search_res) = std::thread::scope(|s| {
-        let fh = s.spawn(|| kurt.post_with_timeout("/facts", fb, timeout));
-        let bh = s.spawn(|| kurt.post_with_timeout("/brain/recall", rb, timeout));
+    let (decisions_res, brain_res, search_res) = std::thread::scope(|s| {
+        let dh = s.spawn(|| kurt.post_with_timeout("/decisions", db, timeout));
+        let bh = s.spawn(|| {
+            brain_body.map(|rb| kurt.post_with_timeout("/brain/recall", rb, timeout))
+        });
         let sh = s.spawn(|| {
             search_body.map(|sb| kurt.post_with_timeout("/knowledge/search", sb, timeout))
         });
-        (fh.join().ok(), bh.join().ok(), sh.join().ok().flatten())
+        (
+            dh.join().ok(),
+            bh.join().ok().flatten(),
+            sh.join().ok().flatten(),
+        )
     });
 
     let mut sections: Vec<String> = Vec::new();
@@ -299,10 +376,10 @@ pub fn run_hook_context(kurt: &Kurt) -> Option<String> {
         header.push_str(&format!("\nProject hint: `{p}`"));
     }
 
-    if let Some(Ok(fv)) = facts_res {
-        let lines = format_facts(&fv, 5);
+    if let Some(Ok(dv)) = decisions_res {
+        let lines = format_decisions(&dv, 5);
         if !lines.is_empty() {
-            sections.push(format!("Facts:\n{}", lines.join("\n")));
+            sections.push(format!("Decisions:\n{}", lines.join("\n")));
         }
     }
     if let Some(Ok(rv)) = brain_res {
@@ -346,16 +423,49 @@ mod tests {
     }
 
     #[test]
-    fn search_body_supports_projectless_cross_project_mode() {
+    fn search_body_sets_fast_and_dedup_by_doc() {
         assert!(build_search_body(1, "hello", None).is_none());
 
         let cross = build_search_body(2, "docker backup", None).expect("mode 2 body");
         assert_eq!(cross["query"], "docker backup");
         assert_eq!(cross["limit"], 3);
+        assert_eq!(cross["fast"], true);
+        assert_eq!(cross["dedup_by_doc"], true);
         assert!(cross.get("project").is_none());
 
         let scoped = build_search_body(2, "docker backup", Some("my-app")).expect("mode 2 body");
         assert_eq!(scoped["project"], "my-app");
+        assert_eq!(scoped["dedup_by_doc"], true);
+    }
+
+    #[test]
+    fn format_decisions_renders_version_and_replaces() {
+        let payload = json!({
+            "decisions": [
+                {
+                    "id": 12,
+                    "subject": "print/colors",
+                    "statement": "Use matte PLA profile.",
+                    "observed_at": "2026-12-28T10:00:00.000Z",
+                    "version": 3,
+                    "stale": false,
+                    "supersedes": [{ "id": 7 }]
+                },
+                {
+                    "id": 15,
+                    "subject": "",
+                    "statement": "Legacy rule.",
+                    "observed_at": "2026-10-01T10:00:00.000Z",
+                    "version": 1,
+                    "stale": true,
+                    "supersedes": []
+                }
+            ]
+        });
+        let lines = format_decisions(&payload, 5);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "- `print/colors` (v3, 2026-12-28) [replaces #7]: Use matte PLA profile.");
+        assert_eq!(lines[1], "- #15 (v1, 2026-10-01) [stale]: Legacy rule.");
     }
 
     #[test]

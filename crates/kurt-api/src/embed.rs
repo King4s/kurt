@@ -16,7 +16,9 @@
 use fastembed::{
     EmbeddingModel, RerankInitOptions, RerankerModel, TextEmbedding, TextInitOptions, TextRerank,
 };
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::State,
@@ -32,6 +34,67 @@ const PASSAGE_PREFIX: &str = "passage: ";
 const QUERY_PREFIX: &str = "query: ";
 /// Measured sweet spot on the 8-core EPYC (embed-bench 2026-08-29).
 const EMBED_BATCH: usize = 32;
+const QUERY_CACHE_CAP: usize = 256;
+const QUERY_CACHE_TTL: Duration = Duration::from_secs(300);
+
+struct QueryEmbedCache {
+    map: HashMap<String, (Vec<f32>, Instant, u64)>,
+    tick: u64,
+    cap: usize,
+    ttl: Duration,
+}
+
+impl QueryEmbedCache {
+    fn new(cap: usize, ttl: Duration) -> Self {
+        Self {
+            map: HashMap::new(),
+            tick: 0,
+            cap: cap.max(1),
+            ttl,
+        }
+    }
+
+    fn get(&mut self, key: &str, now: Instant) -> Option<Vec<f32>> {
+        let expired = self
+            .map
+            .get(key)
+            .map(|(_, at, _)| now.saturating_duration_since(*at) >= self.ttl)
+            .unwrap_or(false);
+        if expired {
+            self.map.remove(key);
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.map.get_mut(key)?;
+        entry.2 = tick;
+        Some(entry.0.clone())
+    }
+
+    fn insert(&mut self, key: String, vec: Vec<f32>, now: Instant) {
+        let ttl = self.ttl;
+        self.map
+            .retain(|_, (_, at, _)| now.saturating_duration_since(*at) < ttl);
+        if !self.map.contains_key(&key) && self.map.len() >= self.cap {
+            if let Some(evict_key) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(k, _)| k.clone())
+            {
+                self.map.remove(&evict_key);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.map.insert(key, (vec, now, self.tick));
+    }
+}
+
+static QUERY_CACHE: OnceLock<Mutex<QueryEmbedCache>> = OnceLock::new();
+
+fn query_cache() -> &'static Mutex<QueryEmbedCache> {
+    QUERY_CACHE.get_or_init(|| Mutex::new(QueryEmbedCache::new(QUERY_CACHE_CAP, QUERY_CACHE_TTL)))
+}
 
 pub fn embeddings_disabled() -> bool {
     crate::config::env_str("KURT_DISABLE_EMBEDDINGS") == "1"
@@ -111,19 +174,40 @@ pub async fn embed_passages(texts: Vec<String>) -> Option<Vec<Vec<f32>>> {
     .flatten()
 }
 
-/// Embed a search query (adds the required "query: " prefix).
+/// Embed a search query (adds the required "query: " prefix) with a bounded
+/// LRU/TTL cache and double-checked locking so concurrent hook calls sharing
+/// the same query string only run ONNX inference once.
 /// None => fall back to plain FTS.
 pub async fn embed_query(text: &str) -> Option<Vec<f32>> {
     let trimmed = text.trim();
     if embeddings_disabled() || trimmed.is_empty() {
         return None;
     }
+    let cache_key = trimmed.to_string();
+    if let Ok(mut c) = query_cache().lock() {
+        if let Some(hit) = c.get(&cache_key, Instant::now()) {
+            return Some(hit);
+        }
+    }
     let owned = format!("{QUERY_PREFIX}{trimmed}");
     tokio::task::spawn_blocking(move || {
         let m = embedder()?;
         let mut guard = m.lock().ok()?;
+        // Re-check after acquiring the ONNX mutex so concurrent identical
+        // queries (e.g. hook-context /decisions + /knowledge/search) reuse it.
+        if let Ok(mut c) = query_cache().lock() {
+            if let Some(hit) = c.get(&cache_key, Instant::now()) {
+                return Some(hit);
+            }
+        }
         match guard.embed(vec![owned], None) {
-            Ok(mut v) => v.pop(),
+            Ok(mut v) => {
+                let emb = v.pop()?;
+                if let Ok(mut c) = query_cache().lock() {
+                    c.insert(cache_key, emb.clone(), Instant::now());
+                }
+                Some(emb)
+            }
             Err(e) => {
                 log_err("embed_query", &e);
                 None
@@ -366,5 +450,42 @@ mod tests {
     fn vector_literal_format() {
         assert_eq!(vector_literal(&[1.0, -0.5, 0.25]), "[1,-0.5,0.25]");
         assert_eq!(vector_literal(&[]), "[]");
+    }
+
+    #[test]
+    fn query_cache_hits_and_updates_lru() {
+        let t0 = Instant::now();
+        let mut cache = QueryEmbedCache::new(2, Duration::from_secs(60));
+        cache.insert("a".into(), vec![1.0], t0);
+        cache.insert("b".into(), vec![2.0], t0);
+        assert_eq!(cache.get("a", t0), Some(vec![1.0]));
+        // Inserting "c" must evict "b" (least recently used), keeping "a".
+        cache.insert("c".into(), vec![3.0], t0);
+        assert_eq!(cache.get("b", t0), None);
+        assert_eq!(cache.get("a", t0), Some(vec![1.0]));
+        assert_eq!(cache.get("c", t0), Some(vec![3.0]));
+    }
+
+    #[test]
+    fn query_cache_expires_after_ttl() {
+        let t0 = Instant::now();
+        let mut cache = QueryEmbedCache::new(4, Duration::from_millis(50));
+        cache.insert("k".into(), vec![0.5], t0);
+        assert_eq!(cache.get("k", t0 + Duration::from_millis(10)), Some(vec![0.5]));
+        assert_eq!(cache.get("k", t0 + Duration::from_millis(60)), None);
+    }
+
+    #[test]
+    fn query_cache_evicts_least_recently_used() {
+        let t0 = Instant::now();
+        let mut cache = QueryEmbedCache::new(3, Duration::from_secs(60));
+        cache.insert("k1".into(), vec![1.0], t0);
+        cache.insert("k2".into(), vec![2.0], t0);
+        cache.insert("k3".into(), vec![3.0], t0);
+        cache.insert("k4".into(), vec![4.0], t0);
+        assert_eq!(cache.get("k1", t0), None);
+        assert_eq!(cache.get("k2", t0), Some(vec![2.0]));
+        assert_eq!(cache.get("k3", t0), Some(vec![3.0]));
+        assert_eq!(cache.get("k4", t0), Some(vec![4.0]));
     }
 }

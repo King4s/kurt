@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "kurt-api"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "kurt-brain-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "kurt-client"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "reqwest",
  "serde_json",

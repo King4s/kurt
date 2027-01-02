@@ -515,13 +515,17 @@ pub(super) async fn knowledge_ingest_route(State(st): State<AppState>, headers: 
     let dry_run = b.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false);
     let changed_only = b.get("changedOnly").or_else(|| b.get("changed_only"))
         .and_then(|v| v.as_bool()).unwrap_or(false);
+    let prune_orphans = b.get("prune_orphans").or_else(|| b.get("pruneOrphans"))
+        .and_then(|v| v.as_bool()).unwrap_or(true);
+    let force_prune = b.get("force_prune").or_else(|| b.get("forcePrune"))
+        .and_then(|v| v.as_bool()).unwrap_or(false);
     // Fase 4 overlap-guard: manuel ingest VENTER paa et evt. koerende
     // auto-ingest-tick (auto skipper omvendt sit tick ved try_lock-fejl).
     let _guard = st.ingest_lock.lock().await;
     let res = {
         // RAII-guard: running-flaget nulstilles ogsaa hvis ingest panikker.
         let _running = st.ingest_status.begin();
-        run_knowledge_ingest(&st, dry_run, changed_only).await
+        run_knowledge_ingest(&st, dry_run, changed_only, prune_orphans, force_prune).await
     };
     st.ingest_status.record("manual", &res);
     match res {
@@ -533,7 +537,13 @@ pub(super) async fn knowledge_ingest_route(State(st): State<AppState>, headers: 
 // Selve ingest-koerslen, delt mellem den manuelle route og auto-ingest-tasken.
 // Kald ALTID med ingest_lock holdt. Funktionel port af ingest.js ingestAll
 // (samme logik; fs-walk/read/hash flyttet til spawn_blocking-batches).
-pub(crate) async fn run_knowledge_ingest(st: &AppState, dry_run: bool, changed_only: bool) -> Result<Value, String> {
+pub(crate) async fn run_knowledge_ingest(
+    st: &AppState,
+    dry_run: bool,
+    changed_only: bool,
+    prune_orphans: bool,
+    force_prune: bool,
+) -> Result<Value, String> {
     // changedOnly (ingest.js line ~72): load source_path→content_hash once and skip
     // unchanged files before chunking, so a routine re-ingest is cheap.
     let existing_hashes: Option<HashMap<String, String>> = if changed_only {
@@ -551,6 +561,7 @@ pub(crate) async fn run_knowledge_ingest(st: &AppState, dry_run: bool, changed_o
     // DB-ingesten (allerede async) bliver paa runtimen. Batches a 200 filer
     // holder hukommelsen bunden ved fuld ingest (28k+ dokumenter).
     let existing_hashes = std::sync::Arc::new(existing_hashes);
+    let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let (mut scanned, mut ingested, mut skipped) = (0i64, 0i64, 0i64);
     for root in st.cfg.ingest_roots.clone() {
         let walk_root = root.root.clone();
@@ -561,8 +572,9 @@ pub(crate) async fn run_knowledge_ingest(st: &AppState, dry_run: bool, changed_o
             let batch: Vec<String> = batch.to_vec();
             let root = root.clone();
             let existing = existing_hashes.clone();
-            let (b_scanned, b_skipped, docs) = tokio::task::spawn_blocking(move || {
+            let (b_scanned, b_skipped, b_seen, docs) = tokio::task::spawn_blocking(move || {
                 let (mut scanned, mut skipped) = (0i64, 0i64);
+                let mut seen: Vec<String> = Vec::with_capacity(batch.len());
                 let mut docs: Vec<ingest::Document> = Vec::new();
                 for file in &batch {
                     scanned += 1;
@@ -573,17 +585,23 @@ pub(crate) async fn run_knowledge_ingest(st: &AppState, dry_run: bool, changed_o
                         format!("{}/{}", root.source_prefix, file.replacen(&format!("{}/", root.root.trim_end_matches('/')), "", 1))
                     };
                     let doc = match ingest::document_for_content(&source_path, &content) { Some(d) => d, None => { skipped += 1; continue } };
+                    // Record every valid on-disk path BEFORE changed_only hash skip
+                    // so orphan pruning never deletes unchanged documents.
+                    seen.push(doc.source_path.clone());
                     if let Some(existing) = existing.as_ref() {
                         if existing.get(&doc.source_path) == Some(&doc.content_hash) { skipped += 1; continue; }
                     }
                     docs.push(doc);
                 }
-                (scanned, skipped, docs)
+                (scanned, skipped, seen, docs)
             })
             .await
             .map_err(|e| { log_err("knowledge_ingest read", &e); "ingest read task failed".to_string() })?;
             scanned += b_scanned;
             skipped += b_skipped;
+            for sp in b_seen {
+                seen_paths.insert(sp);
+            }
             for doc in docs {
                 if dry_run { ingested += 1; continue; }
                 match ingest::ingest_document(&st.pool, &doc).await {
@@ -593,6 +611,32 @@ pub(crate) async fn run_knowledge_ingest(st: &AppState, dry_run: bool, changed_o
             }
         }
     }
-    Ok(json!({ "ok": true, "scanned": scanned, "ingested": ingested, "skipped": skipped, "dry_run": dry_run, "changed_only": changed_only }))
+    let prune = if prune_orphans {
+        crate::ingest_prune::prune_orphan_documents(
+            &st.pool,
+            &st.cfg.ingest_roots,
+            &seen_paths,
+            dry_run,
+            force_prune,
+        )
+        .await?
+    } else {
+        crate::ingest_prune::PruneReport {
+            orphans_detected: 0,
+            pruned: 0,
+            skipped_reason: Some("disabled".to_string()),
+        }
+    };
+    Ok(json!({
+        "ok": true,
+        "scanned": scanned,
+        "ingested": ingested,
+        "skipped": skipped,
+        "orphans_detected": prune.orphans_detected,
+        "pruned": prune.pruned,
+        "prune_skipped_reason": prune.skipped_reason,
+        "dry_run": dry_run,
+        "changed_only": changed_only
+    }))
 }
 

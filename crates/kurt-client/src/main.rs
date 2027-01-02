@@ -42,11 +42,18 @@ impl Backend for KurtBackend {
             "kurt_search" => match s(a, "query") {
                 Some(q) => {
                     let lim = i(a, "limit");
+                    let fast = a.get("fast").and_then(Value::as_bool).unwrap_or(false);
+                    let dedup = a
+                        .get("dedup_by_doc")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let proj = s(a, "project")
                         .map(normalize_project_alias)
                         .filter(|p| !p.is_empty())
                         .or_else(|| infer_project(q));
-                    self.kurt.search(q, proj.as_deref(), lim).map(|v| pretty(&v))
+                    self.kurt
+                        .search_with_options(q, proj.as_deref(), lim, fast, dedup)
+                        .map(|v| pretty(&v))
                 }
                 None => Err("kurt_search: 'query' is required".into()),
             },
@@ -79,6 +86,41 @@ impl Backend for KurtBackend {
                     body["project"] = json!(p);
                 }
                 self.kurt.observe(body).map(|v| pretty(&v))
+            }
+            "kurt_retract" => match i(a, "id") {
+                Some(id) => self
+                    .kurt
+                    .retract_fact(id, s(a, "reason"), i(a, "superseded_by"), s(a, "agent"))
+                    .map(|v| pretty(&v)),
+                None => Err("kurt_retract: 'id' is required".into()),
+            },
+            "kurt_verify" => match i(a, "id") {
+                Some(id) => self
+                    .kurt
+                    .verify_fact(
+                        id,
+                        s(a, "verified_against"),
+                        a.get("confidence").and_then(Value::as_f64),
+                        s(a, "agent"),
+                    )
+                    .map(|v| pretty(&v)),
+                None => Err("kurt_verify: 'id' is required".into()),
+            },
+            "kurt_reconcile" => {
+                let ids = a.get("fact_ids").and_then(Value::as_array).map(|arr| {
+                    arr.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+                });
+                let proj = s(a, "project").map(normalize_project_alias);
+                let dry_run = a.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+                self.kurt
+                    .reconcile_pending(ids, proj.as_deref(), i(a, "limit"), dry_run)
+                    .map(|v| pretty(&v))
+            }
+            "kurt_audit" => {
+                let proj = s(a, "project").map(normalize_project_alias);
+                self.kurt
+                    .facts_audit(proj.as_deref(), i(a, "stale_days"), i(a, "limit"))
+                    .map(|v| pretty(&v))
             }
             "kurt_write" => match (s(a, "path"), s(a, "content"), s(a, "project")) {
                 (Some(p), Some(c), Some(pr_raw)) => {
@@ -116,9 +158,13 @@ fn usage() -> ! {
   kurt health
   kurt projects
   kurt query   <question> [--project P] [--max-files N]
-  kurt search  <query> [--project P] [--limit N]
+  kurt search  <query> [--project P] [--limit N] [--fast] [--dedup]
   kurt facts   [--subject S] [--project P] [--query Q] [--include-invalidated] [--limit N]
   kurt decisions [topic] [--project P] [--limit N] [--include-superseded] [--format json|md]
+  kurt retract <id> [--reason R] [--superseded-by ID] [--agent A]
+  kurt verify  <id> [--verified-against V] [--confidence C] [--agent A]
+  kurt reconcile [--project P] [--ids 1,2,3] [--limit N] [--dry-run]
+  kurt audit   [--project P] [--stale-days N] [--limit N]
   kurt hook-context                      (agent pre_llm_call hook, fail-open)
   kurt view    <path>
   kurt list    <term>
@@ -177,11 +223,13 @@ fn main() {
         "search" => {
             let q = args.get(1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| usage());
             let lim = flag(&args, "--limit").and_then(|v| v.parse().ok());
+            let fast = args.iter().any(|x| x == "--fast");
+            let dedup = args.iter().any(|x| x == "--dedup" || x == "--dedup-by-doc");
             let proj = flag(&args, "--project")
                 .map(|p| normalize_project_alias(&p))
                 .filter(|p| !p.is_empty())
                 .or_else(|| infer_project(&q));
-            emit(kurt.search(&q, proj.as_deref(), lim))
+            emit(kurt.search_with_options(&q, proj.as_deref(), lim, fast, dedup))
         }
         "session" => {
             let sub = args.get(1).cloned().unwrap_or_else(|| usage());
@@ -246,6 +294,41 @@ fn main() {
                 }
             }
             emit(kurt.observe(b))
+        }
+        "retract" => {
+            let id: i64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            emit(kurt.retract_fact(
+                id,
+                flag(&args, "--reason").as_deref(),
+                flag(&args, "--superseded-by").and_then(|v| v.parse().ok()),
+                flag(&args, "--agent").as_deref(),
+            ))
+        }
+        "verify" => {
+            let id: i64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            emit(kurt.verify_fact(
+                id,
+                flag(&args, "--verified-against").as_deref(),
+                flag(&args, "--confidence").and_then(|v| v.parse().ok()),
+                flag(&args, "--agent").as_deref(),
+            ))
+        }
+        "reconcile" => {
+            let ids = flag(&args, "--ids").map(|raw| {
+                raw.split(',')
+                    .filter_map(|s| s.trim().parse::<i64>().ok())
+                    .collect::<Vec<_>>()
+            });
+            let proj = flag(&args, "--project").map(|p| normalize_project_alias(&p));
+            let lim = flag(&args, "--limit").and_then(|v| v.parse().ok());
+            let dry_run = args.iter().any(|x| x == "--dry-run");
+            emit(kurt.reconcile_pending(ids, proj.as_deref(), lim, dry_run))
+        }
+        "audit" => {
+            let proj = flag(&args, "--project").map(|p| normalize_project_alias(&p));
+            let stale_days = flag(&args, "--stale-days").and_then(|v| v.parse().ok());
+            let lim = flag(&args, "--limit").and_then(|v| v.parse().ok());
+            emit(kurt.facts_audit(proj.as_deref(), stale_days, lim))
         }
         "delete" => emit(kurt.delete(&flag(&args, "--path").unwrap_or_else(|| usage()))),
         "review" => {
