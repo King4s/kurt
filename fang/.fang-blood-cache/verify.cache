@@ -1,10 +1,14 @@
 ascii_lower	8584962b8e863810	1
 clamp_context_budget	71a8e81a80a918b3	3
+classify_fact_trust	3f32a929e5cdce62	4
 contains_ci	c583697cd3a06ddc	15
 contains_whole_term_ci	fba057392b381d27	19
 fact_freshness_bucket	f4e91ce3732d93d4	10
 has_domain_hint	8d5847cc0fe6ad8c	20
+hygiene_needs_attention	cf00e02c696ca3bf	1
 is_term_char	8438750806291f68	0
-main	bab6f315d0b082a5	1
+main	6bc9f17f281cfb29	0
+should_flag_version_drift	c1fc405d6a5d6c55	1
 should_inject_kurt	f6595f7dcf949d52	8
+test_fact_hygiene	5b56f5c0352d6f6f	0
 test_gate	5f207e11a9177418	21

@@ -282,6 +282,18 @@ pub(crate) fn observe_response_json(
     skip: Option<&ReconcileSkip>,
     journal: bool,
 ) -> Value {
+    observe_response_json_with_warnings(action, id, superseded, reconciliation, skip, journal, &[])
+}
+
+pub(crate) fn observe_response_json_with_warnings(
+    action: &str,
+    id: i64,
+    superseded: &[i64],
+    reconciliation: &str,
+    skip: Option<&ReconcileSkip>,
+    journal: bool,
+    warnings: &[String],
+) -> Value {
     json!({
         "ok": true,
         "persisted": true,
@@ -292,6 +304,7 @@ pub(crate) fn observe_response_json(
         "reconciliation_skip_reason": skip.map(|s| s.reason),
         "reconciliation_retryable": skip.map(|s| s.retryable).unwrap_or(false),
         "journal": journal,
+        "warnings": warnings,
     })
 }
 
@@ -548,11 +561,12 @@ async fn journal_append(
 
 mod audit;
 mod decisions;
+pub(crate) mod hygiene;
 mod lifecycle;
 mod reconcile;
 mod routes;
 pub use audit::agent_facts_audit;
 pub use decisions::agent_decisions;
-pub use lifecycle::{agent_fact_retract, agent_fact_verify};
+pub use lifecycle::{agent_fact_move, agent_fact_retract, agent_fact_verify};
 pub use reconcile::agent_reconcile_pending;
 pub use routes::*;

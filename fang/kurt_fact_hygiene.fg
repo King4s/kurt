@@ -1,0 +1,72 @@
+// Formally verified fact hygiene & trust-tier classification kernel.
+// Shared contract between kurt-api (audit/telemetry/observe) and hygiene checks.
+// Trust tiers: 0=mis_scoped, 1=stale, 2=manual_fresh, 3=verified_fresh.
+
+const TIER_MIS_SCOPED: u8 = 0;
+const TIER_STALE: u8 = 1;
+const TIER_MANUAL_FRESH: u8 = 2;
+const TIER_VERIFIED_FRESH: u8 = 3;
+
+#[total]
+pub fn classify_fact_trust(is_stale: bool, is_verified_source: bool, is_mis_scoped: bool) -> u8
+    ensures { result <= TIER_VERIFIED_FRESH }
+{
+    if is_mis_scoped {
+        return TIER_MIS_SCOPED;
+    }
+    if is_stale {
+        return TIER_STALE;
+    }
+    if is_verified_source {
+        return TIER_VERIFIED_FRESH;
+    }
+    TIER_MANUAL_FRESH
+}
+
+#[total]
+pub fn hygiene_needs_attention(
+    missing_emb: u64,
+    pending_rec: u64,
+    mis_scoped: u64,
+    heavy_dups: u64,
+    stale_total: u64,
+) -> bool
+    ensures { result == (missing_emb > 0 || pending_rec > 0 || mis_scoped > 0 || heavy_dups > 0 || stale_total > 150) }
+{
+    missing_emb > 0 || pending_rec > 0 || mis_scoped > 0 || heavy_dups > 0 || stale_total > 150
+}
+
+#[total]
+pub fn should_flag_version_drift(has_version_suffix: bool, is_active: bool) -> bool
+    ensures { result == (has_version_suffix && is_active) }
+{
+    has_version_suffix && is_active
+}
+
+#[total]
+fn test_fact_hygiene() -> u64 {
+    assert_eq!(classify_fact_trust(false, true, true), TIER_MIS_SCOPED);
+    assert_eq!(classify_fact_trust(true, true, true), TIER_MIS_SCOPED);
+    assert_eq!(classify_fact_trust(true, true, false), TIER_STALE);
+    assert_eq!(classify_fact_trust(true, false, false), TIER_STALE);
+    assert_eq!(classify_fact_trust(false, false, false), TIER_MANUAL_FRESH);
+    assert_eq!(classify_fact_trust(false, true, false), TIER_VERIFIED_FRESH);
+
+    assert!(!hygiene_needs_attention(0, 0, 0, 0, 150));
+    assert!(hygiene_needs_attention(1, 0, 0, 0, 0));
+    assert!(hygiene_needs_attention(0, 1, 0, 0, 0));
+    assert!(hygiene_needs_attention(0, 0, 1, 0, 0));
+    assert!(hygiene_needs_attention(0, 0, 0, 1, 0));
+    assert!(hygiene_needs_attention(0, 0, 0, 0, 151));
+
+    assert!(should_flag_version_drift(true, true));
+    assert!(!should_flag_version_drift(true, false));
+    assert!(!should_flag_version_drift(false, true));
+    assert!(!should_flag_version_drift(false, false));
+    0
+}
+
+fn main() {
+    let _ = test_fact_hygiene();
+    println(classify_fact_trust(false, true, false));
+}

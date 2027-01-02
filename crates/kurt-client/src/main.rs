@@ -179,6 +179,7 @@ fn usage() -> ! {
   kurt decisions [topic] [--project P] [--limit N] [--include-superseded] [--format json|md]
   kurt retract <id> [--reason R] [--superseded-by ID] [--agent A]
   kurt verify  <id> [--verified-against V] [--confidence C] [--agent A]
+  kurt move    <id> [--project P | --global] [--subject S] [--agent A]
   kurt reconcile [--project P] [--ids 1,2,3] [--limit N] [--dry-run]
   kurt audit   [--project P] [--stale-days N] [--limit N]
   kurt digest  [--text T | < stdin] [--project P] [--source S] [--max N] [--dry-run]
@@ -338,6 +339,24 @@ fn main() {
                 id,
                 flag(&args, "--verified-against").as_deref(),
                 flag(&args, "--confidence").and_then(|v| v.parse().ok()),
+                flag(&args, "--agent").as_deref(),
+            ))
+        }
+        "move" => {
+            let id: i64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            let is_global = args.iter().any(|x| x == "--global");
+            let proj = if is_global {
+                None
+            } else {
+                flag(&args, "--project").map(|p| normalize_project_alias(&p))
+            };
+            if !is_global && proj.is_none() && flag(&args, "--subject").is_none() {
+                usage();
+            }
+            emit(kurt.move_fact(
+                id,
+                proj.as_deref(),
+                flag(&args, "--subject").as_deref(),
                 flag(&args, "--agent").as_deref(),
             ))
         }

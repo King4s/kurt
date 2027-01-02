@@ -147,7 +147,39 @@ pub(crate) async fn observe_fact(st: &AppState, input: &ObserveInput) -> Result<
 
     // (8) journal — best-effort AFTER commit.
     let journal = journal_append(st, input, action, id, &superseded, reconciliation).await;
-    Ok(observe_response_json(action, id, &superseded, reconciliation, skip.as_ref(), journal))
+    // (9) non-blocking hygiene warnings (never fail persistence).
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some(subj) = input.subject.as_deref() {
+        if let Ok(known_projects) = sqlx::query_scalar::<_, String>("SELECT name FROM agent_projects")
+            .fetch_all(&st.pool)
+            .await
+        {
+            if let Some((suggested, reason)) = hygiene::detect_scope_mismatch(
+                subj,
+                input.project_name.as_deref(),
+                &known_projects,
+                &st.cfg.scope_prefix_rules,
+            ) {
+                warnings.push(format!(
+                    "scope_mismatch: suggested project '{suggested}' ({reason})"
+                ));
+            }
+        }
+        if hygiene::has_versioned_subject(subj) {
+            warnings.push(format!(
+                "versioned_subject: '{subj}' contains a version/date suffix; prefer a stable subject slug so future observations supersede it automatically"
+            ));
+        }
+    }
+    Ok(observe_response_json_with_warnings(
+        action,
+        id,
+        &superseded,
+        reconciliation,
+        skip.as_ref(),
+        journal,
+        &warnings,
+    ))
 }
 
 // ---- query enrichment (agent_query) ----------------------------------------

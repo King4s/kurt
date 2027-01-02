@@ -44,6 +44,8 @@
               <div><dt>CHUNKS</dt><dd id="stat-chunks">—</dd></div>
               <div><dt>FANG VCS</dt><dd id="stat-vcs">—</dd></div>
               <div><dt>AUTO-INGEST</dt><dd id="stat-ingest">—</dd></div>
+              <div><dt>VERIFIED</dt><dd id="stat-verified">—</dd></div>
+              <div><dt>MIS-SCOPED</dt><dd id="stat-misscoped">—</dd></div>
             </dl>
           </article>
 
@@ -155,6 +157,10 @@
             <button type="button" class="hud-btn hud-btn-ghost" id="btn-triage-reload">RELOAD</button>
           </div>
           <div id="reconcile-output" class="inline-result" hidden></div>
+          <div id="triage-misscoped-wrap" style="margin-bottom:0.9rem">
+            <h3 class="sub-head">MIS-SCOPED FACTS</h3>
+            <div id="triage-misscoped-list" class="item-list" aria-live="polite" style="max-height:260px"></div>
+          </div>
           <div class="ops-split">
             <div>
               <h3 class="sub-head">STALE FACTS (&gt;30D)</h3>

@@ -11,8 +11,8 @@ use axum::{
 use serde_json::{json, Value};
 use sqlx::Row;
 
-const FANG_KERNELS: u64 = 5;
-const FANG_PROVED_VCS: u64 = 362;
+const FANG_KERNELS: u64 = 6;
+const FANG_PROVED_VCS: u64 = 368;
 
 pub(crate) fn compute_pct(num: i64, den: i64) -> f64 {
     if den <= 0 || num <= 0 {
@@ -287,6 +287,49 @@ pub async fn agent_telemetry(State(st): State<AppState>, headers: HeaderMap) -> 
         .collect();
 
     let fresh_total = (active_total - stale_total).max(0);
+    let known_projects: Vec<String> = sqlx::query_scalar("SELECT name FROM agent_projects")
+        .fetch_all(&st.pool)
+        .await
+        .unwrap_or_default();
+    let hygiene_rows = sqlx::query(
+        "SELECT f.subject, p.name AS project, f.verified_against,
+                (f.observed_at < now() - interval '30 days') AS is_stale
+         FROM agent_knowledge.facts f
+         LEFT JOIN agent_projects p ON p.id = f.project_id
+         WHERE f.invalidated_at IS NULL
+           AND ($1::text[] IS NULL OR f.project_id IN (SELECT id FROM agent_projects WHERE name = ANY($1::text[])))",
+    )
+    .bind(allowed.as_ref())
+    .fetch_all(&st.pool)
+    .await
+    .unwrap_or_default();
+    let mut verified_fresh_total: i64 = 0;
+    let mut manual_fresh_total: i64 = 0;
+    let mut mis_scoped_total: i64 = 0;
+    for r in &hygiene_rows {
+        let is_stale: bool = r.get("is_stale");
+        let va: String = r.get("verified_against");
+        if !is_stale {
+            if crate::facts::hygiene::is_verified_source(&va) {
+                verified_fresh_total += 1;
+            } else {
+                manual_fresh_total += 1;
+            }
+        }
+        if let Some(subj) = r.get::<Option<String>, _>("subject").as_deref() {
+            let proj: Option<String> = r.get("project");
+            if crate::facts::hygiene::detect_scope_mismatch(
+                subj,
+                proj.as_deref(),
+                &known_projects,
+                &st.cfg.scope_prefix_rules,
+            )
+            .is_some()
+            {
+                mis_scoped_total += 1;
+            }
+        }
+    }
     let pending_reconcile = if ctx.is_admin {
         st.pending_reconcile_len()
     } else {
@@ -314,6 +357,10 @@ pub async fn agent_telemetry(State(st): State<AppState>, headers: HeaderMap) -> 
             "fresh_total": fresh_total,
             "stale_total": stale_total,
             "fresh_pct": compute_pct(fresh_total, active_total),
+            "verified_fresh_total": verified_fresh_total,
+            "manual_fresh_total": manual_fresh_total,
+            "verified_pct": compute_pct(verified_fresh_total, active_total),
+            "mis_scoped_total": mis_scoped_total,
             "invalidated_total": invalidated_total,
             "missing_embeddings": missing_emb_facts,
             "pending_reconcile_count": pending_reconcile,

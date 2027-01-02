@@ -1,6 +1,6 @@
 [package]
 name = "kurt-client"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Unified CLI, stdio MCP server, and pre-LLM shell hook for Kurt."
 license = "Apache-2.0"

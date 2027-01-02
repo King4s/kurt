@@ -555,6 +555,7 @@ async fn main() {
         .route("/api/agent/facts/audit", post(facts::agent_facts_audit))
         .route("/api/agent/facts/:id/retract", post(facts::agent_fact_retract))
         .route("/api/agent/facts/:id/verify", post(facts::agent_fact_verify))
+        .route("/api/agent/facts/:id/move", post(facts::agent_fact_move))
         .route("/api/agent/decisions", post(facts::agent_decisions))
         // Kurt Brain: shared, access-scoped project memory (migrations 0006/0007).
         .route("/api/agent/brain/recall", post(brain::recall))

@@ -259,6 +259,115 @@ pub async fn agent_fact_verify(
     .into_response()
 }
 
+fn validate_move_args(id: i64, subject: Option<&str>) -> Result<(), &'static str> {
+    if id <= 0 {
+        return Err("fact id must be positive");
+    }
+    if let Some(s) = subject {
+        if s.chars().count() > 200 {
+            return Err("subject must be at most 200 characters");
+        }
+    }
+    Ok(())
+}
+
+pub async fn agent_fact_move(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Json<Value>,
+) -> Response {
+    let ctx = match require_admin(&st, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let subject = body
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Err(msg) = validate_move_args(id, subject.as_deref()) {
+        return bad(msg);
+    }
+    let created_by = match parse_agent(&body, &ctx.digest) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+
+    let (project_id, project_name): (Option<uuid::Uuid>, Option<String>) =
+        match body.get("project") {
+            Some(Value::String(p)) if !p.trim().is_empty() => {
+                let canonical = canonical_project_name(&st.cfg, p);
+                match sqlx::query(
+                    "SELECT id, name FROM agent_projects
+                     WHERE name = $1 OR lower(name) = lower($1)
+                     ORDER BY (name = $1) DESC LIMIT 1",
+                )
+                .bind(&canonical)
+                .fetch_optional(&st.pool)
+                .await
+                {
+                    Ok(Some(r)) => (Some(r.get("id")), Some(r.get("name"))),
+                    Ok(None) => return bad("project is not registered"),
+                    Err(e) => {
+                        log_err("fact move project lookup", &e);
+                        return err(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+                    }
+                }
+            }
+            Some(Value::Null) | Some(Value::String(_)) | None => (None, None),
+            Some(_) => return bad("project must be a string or null"),
+        };
+
+    let row = match sqlx::query(
+        "UPDATE agent_knowledge.facts
+         SET project_id = $2,
+             subject = COALESCE($3, subject)
+         WHERE id = $1 AND invalidated_at IS NULL
+         RETURNING statement, subject, project_id, source_path, verified_against, confidence",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(&subject)
+    .fetch_optional(&st.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            log_err("fact move", &e);
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+        }
+    };
+
+    let Some(r) = row else {
+        return missing_or_invalidated(&st, id).await;
+    };
+
+    let new_subject: Option<String> = r.get("subject");
+    let input = ObserveInput {
+        statement: r.get("statement"),
+        subject: new_subject.clone(),
+        project_id,
+        project_name: project_name.clone(),
+        source_path: r.get("source_path"),
+        verified_against: Some(r.get::<String, _>("verified_against")),
+        confidence: r.get("confidence"),
+        created_by,
+    };
+    let note = format!("move->{}", project_name.as_deref().unwrap_or("(global)"));
+    let journal = journal_append(&st, &input, "move", id, &[], &note).await;
+
+    Json(json!({
+        "ok": true,
+        "action": "move",
+        "id": id,
+        "project": project_name,
+        "subject": new_subject,
+        "journal": journal,
+    }))
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +390,15 @@ mod tests {
             validate_verify_args(5, Some("api:health"), Some(0.95)),
             Ok(Some(0.95))
         );
+    }
+
+    #[test]
+    fn validate_move_args_rejects_bad_id_and_long_subject() {
+        assert!(validate_move_args(0, None).is_err());
+        assert!(validate_move_args(-3, Some("ok/slug")).is_err());
+        let long = "a".repeat(201);
+        assert!(validate_move_args(1, Some(&long)).is_err());
+        assert!(validate_move_args(1, Some("area/topic")).is_ok());
+        assert!(validate_move_args(1, None).is_ok());
     }
 }

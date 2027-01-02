@@ -42,7 +42,7 @@ pub fn allowed_proxy_path(path: &str) -> bool {
         return parts.next().is_none()
             && !id.is_empty()
             && id.chars().all(|c| c.is_ascii_digit())
-            && matches!(action, "verify" | "retract");
+            && matches!(action, "verify" | "retract" | "move");
     }
     false
 }
@@ -231,6 +231,7 @@ mod tests {
             "facts/audit",
             "facts/42/verify",
             "facts/42/retract",
+            "facts/42/move",
             "observe/reconcile-pending",
             "decisions",
             "knowledge/search",

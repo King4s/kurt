@@ -30,6 +30,9 @@ pub struct Config {
     pub auto_ingest_mins: u64,
     pub extra_project_paths: HashMap<String, Vec<String>>,
     pub project_aliases: HashMap<String, String>,
+    /// Optional sorted `(prefix, canonical_project_name)` rules from `KURT_SCOPE_PREFIX_RULES`
+    /// (longest prefix first) for detecting mis-scoped fact subjects.
+    pub scope_prefix_rules: Vec<(String, String)>,
     // Agent API key auth
     pub agent_keys: String,
     pub admin_keys: String,
@@ -62,6 +65,7 @@ impl Config {
             auto_ingest_mins: env_or("KURT_AUTO_INGEST_MINS", "15").parse().unwrap_or(15),
             extra_project_paths: parse_extra_project_paths(&env_str("KURT_PROJECT_EXTRA_PATHS")),
             project_aliases: parse_project_aliases(&env_str("KURT_PROJECT_ALIASES")),
+            scope_prefix_rules: parse_scope_prefix_rules(&env_str("KURT_SCOPE_PREFIX_RULES")),
             agent_keys: env_str("AGENT_API_KEYS"),
             admin_keys: env_str("AGENT_ADMIN_API_KEYS"),
             key_projects_json: env_str("AGENT_API_KEY_PROJECTS"),
@@ -159,6 +163,26 @@ fn parse_project_aliases(raw: &str) -> HashMap<String, String> {
         }
     }
     m
+}
+
+fn parse_scope_prefix_rules(raw: &str) -> Vec<(String, String)> {
+    let mut rules = Vec::new();
+    if raw.is_empty() {
+        return rules;
+    }
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) {
+        for (k, v) in map {
+            if let Some(target) = v.as_str() {
+                let prefix = k.trim().to_ascii_lowercase();
+                let proj = target.trim().to_string();
+                if !prefix.is_empty() && !proj.is_empty() {
+                    rules.push((prefix, proj));
+                }
+            }
+        }
+    }
+    rules.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    rules
 }
 
 pub fn canonical_project_name(cfg: &Config, name: &str) -> String {

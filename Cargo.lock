@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "kurt-api"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "chrono",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "kurt-client"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "reqwest",
  "serde_json",

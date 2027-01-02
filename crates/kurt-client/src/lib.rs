@@ -287,6 +287,25 @@ impl Kurt {
         self.call(Need::Admin, "POST", &format!("/facts/{id}/verify"), Some(b))
     }
 
+    pub fn move_fact(
+        &self,
+        id: i64,
+        project: Option<&str>,
+        subject: Option<&str>,
+        agent: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut b = json!({
+            "project": project.map(str::trim).filter(|s| !s.is_empty()),
+        });
+        if let Some(s) = subject.map(str::trim).filter(|s| !s.is_empty()) {
+            b["subject"] = json!(s);
+        }
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty()) {
+            b["agent"] = json!(a);
+        }
+        self.call(Need::Admin, "POST", &format!("/facts/{id}/move"), Some(b))
+    }
+
     pub fn reconcile_pending(
         &self,
         fact_ids: Option<Vec<i64>>,

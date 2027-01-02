@@ -71,6 +71,13 @@
     $("stat-ingest").textContent = t.auto_ingest.enabled
       ? (t.auto_ingest.running ? "RUNNING" : `ON · ${t.auto_ingest.interval_mins}m`)
       : "OFF";
+    const vFresh = Number(t.facts.verified_fresh_total || 0);
+    const vPct = t.facts.verified_pct == null ? 0 : t.facts.verified_pct;
+    const msCount = Number(t.facts.mis_scoped_total || 0);
+    $("stat-verified").textContent = `${vPct}% (${vFresh})`;
+    const msEl = $("stat-misscoped");
+    msEl.textContent = String(msCount);
+    msEl.style.color = msCount > 0 ? "#ffbe55" : "#4dffb8";
     $("kpi-runs").textContent = t.auto_ingest.runs;
     $("kpi-skipped").textContent = t.auto_ingest.skipped_ticks;
     $("kpi-pending").textContent = t.facts.pending_reconcile_count;
@@ -128,26 +135,55 @@
     const dups = (data.duplicate_subjects || []).filter((g) =>
       !filter || `${g.subject || ""} ${g.project || ""}`.toLowerCase().includes(filter)
     );
-    $("badge-triage").textContent = String((data.summary?.stale_total || 0) + (data.duplicate_subjects?.length || 0));
+    const misScoped = (data.mis_scoped || []).filter((f) =>
+      !filter || `${f.subject || ""} ${f.project || ""} ${f.suggested_project || ""} ${f.statement || ""}`.toLowerCase().includes(filter)
+    );
+    const misTotal = Number(data.summary?.mis_scoped_total || 0);
+    $("badge-triage").textContent = String((data.summary?.stale_total || 0) + (data.duplicate_subjects?.length || 0) + misTotal);
+
+    const misBox = $("triage-misscoped-list");
+    if (misBox) {
+      if (!misScoped.length) {
+        misBox.innerHTML = `<div class="empty-state">No mis-scoped facts detected</div>`;
+      } else {
+        misBox.innerHTML = misScoped.map((f) => `
+          <article class="item-card is-dup" data-fact-id="${f.id}">
+            <div class="item-meta">
+              <span class="tag tag-dup">#${f.id}</span>
+              <span>${esc(f.subject || "(no subject)")}</span>
+              <span>${esc(f.project || "(global)")} → <strong>${esc(f.suggested_project)}</strong></span>
+              <span class="tag">${esc(f.reason)}</span>
+            </div>
+            <p class="item-body">${esc(f.statement)}</p>
+            <div class="item-actions">
+              <button type="button" class="hud-btn hud-btn-sm hud-btn-warn" data-move-id="${f.id}" data-move-project="${esc(f.suggested_project)}">MOVE → ${esc(f.suggested_project)}</button>
+            </div>
+          </article>`).join("");
+      }
+    }
 
     const staleBox = $("triage-stale-list");
     if (!stale.length) {
       staleBox.innerHTML = `<div class="empty-state">No stale facts matching filter</div>`;
     } else {
-      staleBox.innerHTML = stale.map((f) => `
+      staleBox.innerHTML = stale.map((f) => {
+        const va = String(f.verified_against || "");
+        const isObj = /^(file|db|api|container)(:|$)/.test(va);
+        return `
         <article class="item-card is-stale" data-fact-id="${f.id}">
           <div class="item-meta">
             <span class="tag tag-stale">#${f.id} · ${f.age_days}d</span>
             <span>${esc(f.subject || "(no subject)")}</span>
             <span>${esc(f.project || "(global)")}</span>
-            <span>${esc(f.verified_against)}</span>
+            <span class="tag ${isObj ? "tag-ok" : "tag-stale"}">${esc(va)}</span>
           </div>
           <p class="item-body">${esc(f.statement)}</p>
           <div class="item-actions">
             <button type="button" class="hud-btn hud-btn-sm" data-action="verify" data-id="${f.id}">VERIFY</button>
             <button type="button" class="hud-btn hud-btn-sm hud-btn-danger" data-action="retract" data-id="${f.id}">RETRACT</button>
           </div>
-        </article>`).join("");
+        </article>`;
+      }).join("");
     }
 
     const dupBox = $("triage-dup-list");
@@ -303,6 +339,18 @@
     $("triage-filter").addEventListener("input", renderTriage);
     $("btn-triage-reload").addEventListener("click", () => loadAudit().then(() => toast("Audit reloaded")));
     $("btn-cand-reload").addEventListener("click", () => loadCandidates().then(() => toast("Candidates reloaded")));
+
+    $("triage-misscoped-list")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-move-id]");
+      if (!btn) return;
+      const id = Number(btn.dataset.moveId);
+      const project = btn.dataset.moveProject;
+      try {
+        await api(`/facts/${id}/move`, { method: "POST", body: JSON.stringify({ project, agent: "kurt-hud" }) });
+        toast(`Fact #${id} moved to ${project}`);
+        await syncAll();
+      } catch (err) { toast(err.message, true); }
+    });
 
     $("triage-stale-list").addEventListener("click", async (e) => {
       const btn = e.target.closest("button[data-action]");
