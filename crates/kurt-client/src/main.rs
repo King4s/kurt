@@ -122,6 +122,22 @@ impl Backend for KurtBackend {
                     .facts_audit(proj.as_deref(), i(a, "stale_days"), i(a, "limit"))
                     .map(|v| pretty(&v))
             }
+            "kurt_digest" => match s(a, "text") {
+                Some(text) => {
+                    let proj = s(a, "project").map(normalize_project_alias);
+                    let dry_run = a.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+                    self.kurt
+                        .digest(
+                            text,
+                            proj.as_deref(),
+                            s(a, "source"),
+                            i(a, "max_candidates"),
+                            dry_run,
+                        )
+                        .map(|v| pretty(&v))
+                }
+                None => Err("kurt_digest: 'text' is required".into()),
+            },
             "kurt_write" => match (s(a, "path"), s(a, "content"), s(a, "project")) {
                 (Some(p), Some(c), Some(pr_raw)) => {
                     let pr = normalize_project_alias(pr_raw);
@@ -165,6 +181,7 @@ fn usage() -> ! {
   kurt verify  <id> [--verified-against V] [--confidence C] [--agent A]
   kurt reconcile [--project P] [--ids 1,2,3] [--limit N] [--dry-run]
   kurt audit   [--project P] [--stale-days N] [--limit N]
+  kurt digest  [--text T | < stdin] [--project P] [--source S] [--max N] [--dry-run]
   kurt hook-context                      (agent pre_llm_call hook, fail-open)
   kurt view    <path>
   kurt list    <term>
@@ -329,6 +346,25 @@ fn main() {
             let stale_days = flag(&args, "--stale-days").and_then(|v| v.parse().ok());
             let lim = flag(&args, "--limit").and_then(|v| v.parse().ok());
             emit(kurt.facts_audit(proj.as_deref(), stale_days, lim))
+        }
+        "digest" => {
+            let text = match flag(&args, "--text") {
+                Some(t) => t,
+                None => {
+                    let mut buf = String::new();
+                    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_err()
+                        || buf.trim().is_empty()
+                    {
+                        eprintln!("kurt: provide --text or pipe input on stdin");
+                        std::process::exit(1);
+                    }
+                    buf
+                }
+            };
+            let proj = flag(&args, "--project").map(|p| normalize_project_alias(&p));
+            let max_c = flag(&args, "--max").and_then(|v| v.parse().ok());
+            let dry_run = args.iter().any(|x| x == "--dry-run");
+            emit(kurt.digest(&text, proj.as_deref(), flag(&args, "--source").as_deref(), max_c, dry_run))
         }
         "delete" => emit(kurt.delete(&flag(&args, "--path").unwrap_or_else(|| usage()))),
         "review" => {

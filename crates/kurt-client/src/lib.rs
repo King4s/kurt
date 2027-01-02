@@ -311,6 +311,27 @@ impl Kurt {
         self.call(Need::Read, "POST", "/facts/audit", Some(b))
     }
 
+    pub fn digest(
+        &self,
+        text: &str,
+        project: Option<&str>,
+        source: Option<&str>,
+        max_candidates: Option<i64>,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        let mut b = json!({ "text": text, "dry_run": dry_run });
+        if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+            b["project"] = json!(p);
+        }
+        if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+            b["source"] = json!(src);
+        }
+        if let Some(m) = max_candidates {
+            b["max_candidates"] = json!(m);
+        }
+        self.call(Need::Read, "POST", "/digest", Some(b))
+    }
+
     pub fn decisions(
         &self,
         topic: Option<&str>,

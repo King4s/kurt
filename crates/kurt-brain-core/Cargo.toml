@@ -1,6 +1,6 @@
 [package]
 name = "kurt-brain-core"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Pure domain rules for Kurt as shared project memory: scope policy, evidence, idempotent capture, supersession, bounded recall."
 license = "Apache-2.0"

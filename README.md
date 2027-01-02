@@ -10,7 +10,7 @@ It combines hybrid Markdown RAG (`pgvector` + full-text search), a bi-temporal v
 crates/
   kurt-brain-core/   Pure domain rules (scope isolation, idempotency, supersession, bounded recall)
   kurt-api/          Rust/Axum HTTP API, PostgreSQL + pgvector, local ONNX embeddings, guarded read-only live SQL
-  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (12 tools), and concurrent `hook-context`
+  kurt-client/       Standalone `kurt` binary: CLI, stdio MCP server (13 tools), and concurrent `hook-context`
 fang/                5 formally verified `#[total]` Fang kernels + SHA-256 proof certificates
 skill/               Agent-agnostic `SKILL.md` for using Kurt via MCP or CLI
 ```
@@ -69,6 +69,10 @@ cargo run --release -p kurt-api
 ```
 
 Key endpoints:
+- `GET  /ui` (standalone zero-dependency Sci-Fi HUD Command Deck)
+- `GET  /api/agent/telemetry` (corpus, facts, cache hit rate, 14-day query latency & recent feed)
+- `POST /api/agent/digest` (self-learning candidate extraction into `brain_items`)
+- `POST /api/agent/brain/candidates` | `/promote` | `/reject` (admin candidate review inbox)
 - `GET  /api/agent/health`
 - `GET  /api/agent/projects`
 - `POST /api/agent/query`
@@ -112,6 +116,7 @@ kurt query "how does auth deploy?" --project app
 kurt observe --statement "Primary DB is Postgres 16" --subject infra/db/primary --verified_against container:postgres
 kurt decisions "print colors" --project my-app --format md
 kurt audit --stale-days 30
+kurt digest --text "Switched Postgres shared_buffers to 1GB." --project my-app --dry-run
 kurt reconcile --dry-run
 kurt retract 42 --reason "obsolete" --superseded-by 99
 kurt verify 99 --verified-against api:health

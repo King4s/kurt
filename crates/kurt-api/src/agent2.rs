@@ -363,12 +363,28 @@ pub async fn sessions_end(State(st): State<AppState>, headers: HeaderMap, body: 
     let ended = match ended { Ok(v) => v, Err(e) => { log_err("sessions_end update", &e); return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()); } };
     if let Some(r) = ended {
         let pid: Option<Uuid> = r.try_get("project_id").ok();
+        let pn: String = r.get("project_name");
         if let Some(pid) = pid {
-            let pn: String = r.get("project_name");
             let tn: String = r.try_get("tool_name").unwrap_or_default();
             let mut live = json!({ "project_id": pid.to_string(), "project": pn, "status": "active", "phase": "Last session completed", "current_task": "", "updated_by": tn });
             if let Some(sum) = &final_summary { if !sum.is_empty() { if let Value::Object(m) = &mut live { m.insert("summary".into(), json!(sum)); } } }
             let _ = upsert_live_status(&st, &live).await;
+        }
+        let auto_digest = body.get("auto_digest").and_then(Value::as_bool).unwrap_or(true);
+        if auto_digest {
+            if let Some(sum) = final_summary.filter(|s| s.chars().count() >= 40) {
+                let st_bg = st.clone();
+                let principal_id = format!("key:{}", &ctx.digest[..ctx.digest.len().min(12)]);
+                let proj_name = if pn != "unknown" && !pn.is_empty() { Some(pn) } else { None };
+                tokio::spawn(crate::digest::digest_session_summary(
+                    st_bg,
+                    principal_id,
+                    pid,
+                    proj_name,
+                    session_id.clone(),
+                    sum,
+                ));
+            }
         }
     }
     Json(json!({ "ok": true })).into_response()

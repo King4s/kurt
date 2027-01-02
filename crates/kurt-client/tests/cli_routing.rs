@@ -324,10 +324,39 @@ fn mcp_exposes_12_tools_and_dispatches_audit() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines[0]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(lines[0]["result"]["tools"].as_array().unwrap().len(), 13);
 
     let reqs = stub.reqs.lock().unwrap();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].0, "/api/agent/facts/audit");
     assert_eq!(reqs[0].1["stale_days"], 30);
+}
+
+#[test]
+fn cli_digest_sends_payload_and_dry_run() {
+    let stub = start_stub(1);
+    let out = kurt_cmd(&stub, r#"{"apple":"Orchard Team"}"#)
+        .args([
+            "digest",
+            "--text",
+            "Deployed Postgres 16 with shared_buffers 1GB.",
+            "--project",
+            "apple",
+            "--source",
+            "session:demo",
+            "--max",
+            "2",
+            "--dry-run",
+        ])
+        .output()
+        .expect("run kurt digest");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let reqs = stub.reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0, "/api/agent/digest");
+    assert_eq!(reqs[0].1["project"], "Orchard Team");
+    assert_eq!(reqs[0].1["source"], "session:demo");
+    assert_eq!(reqs[0].1["max_candidates"], 2);
+    assert_eq!(reqs[0].1["dry_run"], true);
 }

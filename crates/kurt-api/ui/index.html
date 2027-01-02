@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KURT // Second Brain Command Deck</title>
+  <link rel="stylesheet" href="/ui/hud.css">
+</head>
+<body>
+  <div class="hud-bg" aria-hidden="true"></div>
+  <div class="hud-shell">
+    <header class="hud-topbar hud-frame">
+      <div class="topbar-brand">
+        <span class="pulse-dot" id="status-dot" aria-hidden="true"></span>
+        <div>
+          <h1>KURT <span class="slash">//</span> COMMAND DECK</h1>
+          <p class="subtitle" id="status-meta">Initializing telemetry link…</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="toggle-chip" for="auto-refresh-toggle">
+          <input type="checkbox" id="auto-refresh-toggle" checked>
+          <span>AUTO 30S</span>
+        </label>
+        <button type="button" class="hud-btn" id="btn-sync" aria-label="Refresh telemetry">SYNC</button>
+        <button type="button" class="hud-btn hud-btn-ghost" id="btn-auth" aria-label="Configure API key">KEY</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <main>
+      <section class="hud-grid" aria-label="Live telemetry overview">
+        <!-- LEFT COLUMN: AI Core Radar + Project Coverage Bars -->
+        <div class="hud-col hud-col-left">
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>AI CORE</h2>
+              <span class="panel-code" id="core-version">v0.4.0</span>
+            </div>
+            <div id="chart-ai-core" class="chart-box chart-core" aria-label="Kurt AI core telemetry emblem"></div>
+            <dl class="core-stats">
+              <div><dt>DOCUMENTS</dt><dd id="stat-docs">—</dd></div>
+              <div><dt>CHUNKS</dt><dd id="stat-chunks">—</dd></div>
+              <div><dt>FANG VCS</dt><dd id="stat-vcs">—</dd></div>
+              <div><dt>AUTO-INGEST</dt><dd id="stat-ingest">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>PROJECT COVERAGE</h2>
+              <span class="panel-code" id="proj-code">ACTIVE / STALE</span>
+            </div>
+            <div id="chart-projects" class="chart-box chart-bars-h" aria-label="Active and stale facts per project"></div>
+          </article>
+        </div>
+
+        <!-- CENTER COLUMN: 4 Radial Gauges + Layered Area + Dual-Bar Volume -->
+        <div class="hud-col hud-col-center">
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>INTEGRITY RINGS</h2>
+              <span class="panel-code" id="rings-code">LIVE STATE</span>
+            </div>
+            <div class="gauges-row">
+              <div class="gauge-cell">
+                <div id="gauge-fresh" class="gauge-svg"></div>
+                <span class="gauge-label">FRESH FACTS</span>
+                <span class="gauge-sub" id="gauge-fresh-sub">—</span>
+              </div>
+              <div class="gauge-cell">
+                <div id="gauge-embed" class="gauge-svg"></div>
+                <span class="gauge-label">EMBEDDINGS</span>
+                <span class="gauge-sub" id="gauge-embed-sub">—</span>
+              </div>
+              <div class="gauge-cell">
+                <div id="gauge-cache" class="gauge-svg"></div>
+                <span class="gauge-label">CACHE HIT</span>
+                <span class="gauge-sub" id="gauge-cache-sub">—</span>
+              </div>
+              <div class="gauge-cell">
+                <div id="gauge-cand" class="gauge-svg"></div>
+                <span class="gauge-label">CANDIDATES</span>
+                <span class="gauge-sub" id="gauge-cand-sub">—</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>QUERY THROUGHPUT // 14D</h2>
+              <span class="panel-code" id="throughput-code">SEARCH + QUERY</span>
+            </div>
+            <div id="chart-throughput" class="chart-box chart-area" aria-label="14-day query throughput area chart"></div>
+          </article>
+
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>TRAFFIC HISTOGRAM</h2>
+              <span class="panel-code" id="hist-code">DAILY VOLUME</span>
+            </div>
+            <div id="chart-volume-hist" class="chart-box chart-hist" aria-label="Daily search and query histogram"></div>
+          </article>
+        </div>
+
+        <!-- RIGHT COLUMN: Latency Histogram + Smooth Trend + Category Pie -->
+        <div class="hud-col hud-col-right">
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>LATENCY // P95 MS</h2>
+              <span class="panel-code" id="latency-code">AVG &amp; P95</span>
+            </div>
+            <div id="chart-latency" class="chart-box chart-hist-sm" aria-label="Daily average and p95 latency"></div>
+          </article>
+
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>INGEST TELEMETRY</h2>
+              <span class="panel-code" id="ingest-code">CORPUS</span>
+            </div>
+            <div id="chart-ingest-wave" class="chart-box chart-wave" aria-label="Query latency wave chart"></div>
+            <div class="mini-kpis">
+              <div><span>RUNS</span><strong id="kpi-runs">—</strong></div>
+              <div><span>SKIPPED</span><strong id="kpi-skipped">—</strong></div>
+              <div><span>PENDING</span><strong id="kpi-pending">—</strong></div>
+            </div>
+          </article>
+
+          <article class="hud-panel hud-frame">
+            <div class="panel-head">
+              <h2>CORPUS MIX</h2>
+              <span class="panel-code" id="pie-code">CATEGORIES</span>
+            </div>
+            <div id="chart-pie" class="chart-box chart-pie" aria-label="Document categories distribution"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE OPERATIONS DECK -->
+      <section class="ops-deck hud-frame" aria-label="Kurt operations console">
+        <div class="ops-tabs" role="tablist" aria-label="Operations views">
+          <button type="button" role="tab" id="tab-triage" aria-selected="true" aria-controls="panel-triage" data-tab="triage">TRIAGE <span class="tab-badge" id="badge-triage">0</span></button>
+          <button type="button" role="tab" id="tab-decisions" aria-selected="false" aria-controls="panel-decisions" data-tab="decisions">DECISIONS</button>
+          <button type="button" role="tab" id="tab-candidates" aria-selected="false" aria-controls="panel-candidates" data-tab="candidates">CANDIDATES <span class="tab-badge" id="badge-candidates">0</span></button>
+          <button type="button" role="tab" id="tab-search" aria-selected="false" aria-controls="panel-search" data-tab="search">SEARCH</button>
+          <button type="button" role="tab" id="tab-feed" aria-selected="false" aria-controls="panel-feed" data-tab="feed">FEED</button>
+        </div>
+
+        <div id="panel-triage" role="tabpanel" aria-labelledby="tab-triage" class="ops-panel">
+          <div class="ops-toolbar">
+            <input type="search" id="triage-filter" class="hud-input" placeholder="Filter stale facts or subjects…" aria-label="Filter stale facts">
+            <button type="button" class="hud-btn" id="btn-reconcile-dry">RECONCILE DRY-RUN</button>
+            <button type="button" class="hud-btn hud-btn-warn" id="btn-reconcile-apply">APPLY RECONCILE</button>
+            <button type="button" class="hud-btn hud-btn-ghost" id="btn-triage-reload">RELOAD</button>
+          </div>
+          <div id="reconcile-output" class="inline-result" hidden></div>
+          <div class="ops-split">
+            <div>
+              <h3 class="sub-head">STALE FACTS (&gt;30D)</h3>
+              <div id="triage-stale-list" class="item-list" aria-live="polite"></div>
+            </div>
+            <div>
+              <h3 class="sub-head">DUPLICATE SUBJECTS</h3>
+              <div id="triage-dup-list" class="item-list" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-decisions" role="tabpanel" aria-labelledby="tab-decisions" class="ops-panel" hidden>
+          <form class="ops-toolbar" id="decisions-form">
+            <input type="search" id="decisions-topic" class="hud-input" placeholder="Topic (e.g. fang-blood, auth, postgres)…" aria-label="Decision topic">
+            <select id="decisions-project" class="hud-select" aria-label="Filter by project">
+              <option value="">All projects</option>
+            </select>
+            <button type="submit" class="hud-btn">LOAD BRIEF</button>
+            <button type="button" class="hud-btn hud-btn-ghost" id="btn-copy-brief">COPY MD</button>
+          </form>
+          <div id="decisions-list" class="item-list"></div>
+        </div>
+
+        <div id="panel-candidates" role="tabpanel" aria-labelledby="tab-candidates" class="ops-panel" hidden>
+          <form class="digest-box" id="digest-form">
+            <label for="digest-text" class="sub-head">SELF-LEARNING DIGEST (EXTRACT CANDIDATES FROM NOTES / DIFFS)</label>
+            <textarea id="digest-text" class="hud-textarea" rows="3" placeholder="Paste session summary, PR notes, or technical findings…"></textarea>
+            <div class="ops-toolbar">
+              <select id="digest-project" class="hud-select" aria-label="Target project for digest">
+                <option value="">Private / unspecified</option>
+              </select>
+              <button type="submit" class="hud-btn" id="btn-digest-run">EXTRACT &amp; CAPTURE</button>
+              <button type="button" class="hud-btn hud-btn-ghost" id="btn-cand-reload">RELOAD INBOX</button>
+            </div>
+          </form>
+          <div id="candidates-list" class="item-list"></div>
+        </div>
+
+        <div id="panel-search" role="tabpanel" aria-labelledby="tab-search" class="ops-panel" hidden>
+          <form class="ops-toolbar" id="search-form">
+            <input type="search" id="search-query" class="hud-input" placeholder="Hybrid RAG search query…" aria-label="Search query" required>
+            <select id="search-project" class="hud-select" aria-label="Search project">
+              <option value="">All projects</option>
+            </select>
+            <label class="toggle-chip"><input type="checkbox" id="search-fast" checked><span>FAST</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="search-dedup" checked><span>DEDUP</span></label>
+            <button type="submit" class="hud-btn">SEARCH</button>
+          </form>
+          <div id="search-meta" class="search-meta"></div>
+          <div id="search-results" class="item-list"></div>
+        </div>
+
+        <div id="panel-feed" role="tabpanel" aria-labelledby="tab-feed" class="ops-panel" hidden>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>TIME</th>
+                  <th>TYPE</th>
+                  <th>PROJECT</th>
+                  <th>QUERY</th>
+                  <th>HITS</th>
+                  <th>SCORE</th>
+                  <th>LATENCY</th>
+                </tr>
+              </thead>
+              <tbody id="feed-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="auth-dialog" class="hud-dialog hud-frame" aria-labelledby="auth-dialog-title">
+    <form method="dialog" id="auth-form">
+      <h2 id="auth-dialog-title">API KEY ACCESS</h2>
+      <p class="dialog-copy">Enter a Kurt API key (stored only in your browser session storage). Not required behind an OIDC proxy.</p>
+      <label for="api-key-input" class="sr-only">API Key</label>
+      <input type="password" id="api-key-input" class="hud-input" placeholder="x-api-key…" autocomplete="off">
+      <div class="dialog-actions">
+        <button type="button" class="hud-btn hud-btn-ghost" id="btn-auth-cancel">CANCEL</button>
+        <button type="submit" class="hud-btn">CONNECT</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="hud-toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/ui/charts.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

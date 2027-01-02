@@ -17,6 +17,7 @@ use fastembed::{
     EmbeddingModel, RerankInitOptions, RerankerModel, TextEmbedding, TextInitOptions, TextRerank,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -91,9 +92,31 @@ impl QueryEmbedCache {
 }
 
 static QUERY_CACHE: OnceLock<Mutex<QueryEmbedCache>> = OnceLock::new();
+static QUERY_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static QUERY_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
 fn query_cache() -> &'static Mutex<QueryEmbedCache> {
     QUERY_CACHE.get_or_init(|| Mutex::new(QueryEmbedCache::new(QUERY_CACHE_CAP, QUERY_CACHE_TTL)))
+}
+
+/// Returns live query-embedding cache telemetry for `/api/agent/telemetry`.
+pub fn query_cache_stats() -> Value {
+    let hits = QUERY_CACHE_HITS.load(Ordering::Relaxed);
+    let misses = QUERY_CACHE_MISSES.load(Ordering::Relaxed);
+    let entries = query_cache().lock().map(|c| c.map.len()).unwrap_or(0);
+    let total = hits.saturating_add(misses);
+    let hit_rate_pct = if total == 0 {
+        0.0
+    } else {
+        (hits as f64 / total as f64) * 100.0
+    };
+    json!({
+        "hits": hits,
+        "misses": misses,
+        "entries": entries,
+        "capacity": QUERY_CACHE_CAP,
+        "hit_rate_pct": (hit_rate_pct * 10.0).round() / 10.0,
+    })
 }
 
 pub fn embeddings_disabled() -> bool {
@@ -186,6 +209,7 @@ pub async fn embed_query(text: &str) -> Option<Vec<f32>> {
     let cache_key = trimmed.to_string();
     if let Ok(mut c) = query_cache().lock() {
         if let Some(hit) = c.get(&cache_key, Instant::now()) {
+            QUERY_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
             return Some(hit);
         }
     }
@@ -197,9 +221,11 @@ pub async fn embed_query(text: &str) -> Option<Vec<f32>> {
         // queries (e.g. hook-context /decisions + /knowledge/search) reuse it.
         if let Ok(mut c) = query_cache().lock() {
             if let Some(hit) = c.get(&cache_key, Instant::now()) {
+                QUERY_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                 return Some(hit);
             }
         }
+        QUERY_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
         match guard.embed(vec![owned], None) {
             Ok(mut v) => {
                 let emb = v.pop()?;

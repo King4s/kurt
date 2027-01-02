@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0 — 2027-01-02
+
+### Added
+- **Standalone Sci-Fi HUD Command Deck (`/ui`):** Zero-dependency obsidian & glowing cyan HUD embedded directly into `kurt-api` (`crates/kurt-api/src/ui.rs` + `ui/{index.html,hud.css,charts.js,app.js}`). Features an animated AI core radar emblem, 4 multi-ring radial gauges, 14-day layered area throughput chart, latency/volume bar histograms, horizontal project coverage bars, segmented corpus pie, and an accessible 5-tab Operations Deck (`TRIAGE`, `DECISIONS`, `CANDIDATES`, `SEARCH`, `FEED`) with 1-click Verify/Retract, Reconcile, Digest, and Promote/Reject.
+- **Live telemetry endpoint (`GET /api/agent/telemetry`):** Returns corpus stats, facts/stale breakdowns, `brain_items` summary, embedding cache hit/miss counters, auto-ingest status, Fang-Blood VC metadata, 14-day `query_log` daily buckets (avg + p95 ms), and latest 25 logged queries.
+- **Embedding cache telemetry (`embed.rs`):** Atomic `QUERY_CACHE_HITS` / `QUERY_CACHE_MISSES` counters exposed via `query_cache_stats()`.
+- **Self-learning digest (`POST /api/agent/digest`, `kurt digest`, `kurt_digest` MCP tool):** Extracts concise durable technical fact candidates from session summaries, PR notes, or diffs and captures them idempotently into `agent_knowledge.brain_items` (`status='candidate'`). Also runs best-effort on `POST /api/agent/sessions/end` when `summary` is >= 40 chars (disable with `"auto_digest": false`).
+- **Candidate review inbox (`POST /api/agent/brain/candidates|promote|reject`):** Admin endpoints to list, promote (via `observe_fact`), or reject self-learned `brain_items` candidates.
+- **13 MCP tools (`kurt-client`):** Added `kurt_digest` alongside the existing 12 tools.
+
 ## v0.3.0 — 2027-01-02
 
 ### Added

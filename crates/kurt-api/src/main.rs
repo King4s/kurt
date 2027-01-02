@@ -29,7 +29,11 @@ mod query_log;
 mod curator;
 mod forge_hook;
 mod brain;
+mod brain_candidates;
 mod brain_facts;
+mod digest;
+mod telemetry;
+mod ui;
 #[allow(dead_code, clippy::all)]
 mod fang_sql_guard;
 #[allow(dead_code, clippy::all)]
@@ -557,6 +561,16 @@ async fn main() {
         .route("/api/agent/brain/recall", post(brain::recall))
         .route("/api/agent/brain/capture", post(brain::capture))
         .route("/api/agent/brain/receipt", post(brain::receipt))
+        .route("/api/agent/brain/candidates", post(brain_candidates::candidates))
+        .route("/api/agent/brain/promote", post(brain_candidates::promote))
+        .route("/api/agent/brain/reject", post(brain_candidates::reject))
+        .route("/api/agent/telemetry", get(telemetry::agent_telemetry))
+        .route("/api/agent/digest", post(digest::agent_digest))
+        .route("/ui", get(ui::ui_index))
+        .route("/ui/", get(ui::ui_index))
+        .route("/ui/hud.css", get(ui::ui_css))
+        .route("/ui/charts.js", get(ui::ui_charts_js))
+        .route("/ui/app.js", get(ui::ui_app_js))
         .route("/api/agent/knowledge/stats", get(knowledge_stats))
         .route("/api/agent/knowledge/search", post(knowledge::knowledge_search))
         .route("/api/agent/knowledge/view", get(knowledge::knowledge_view))
