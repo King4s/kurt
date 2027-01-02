@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.1 — 2027-01-02
+
+### Added
+- **Bounded Postgres startup retry (`crates/kurt-api/src/db.rs`):** Retries Postgres connection up to 15 times with bounded 1–4s backoff so container reboot DNS races no longer crash-loop `kurt-api`.
+- **`stale_only` filter (`POST /api/agent/facts`):** Returns only active facts older than 30 days, ordered oldest-first when no `query` is provided.
+- **Persistent hook state directory (`kurt-client/src/hook.rs`):** Uses `$XDG_STATE_HOME/kurt-hook` (or `~/.local/state/kurt-hook` on Unix / `%LOCALAPPDATA%\kurt-hook` on Windows) before falling back to `$TMPDIR/kurt-hook-state-<user>`, so hook cooldowns and metrics survive reboots.
+- **Fang-Blood bundle certificate (`fang/kurt.bundle-cert.json`):** Verified all 5 kernels (`362/362` VCs) with `fang-blood 1.0.0` Merkle-root proof bundle.
+
+### Fixed
+- Strict benchmark scoring, rerank fallback detection, and request-level routing check (`347e0e8`, Issue #2).
+
 ## v0.2.0 — 2026-12-30
 
 First tagged public release of Kurt, addressing every finding and follow-up suggestion from external evaluation (`#1` and the 2026-12-30 field report).

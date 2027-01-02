@@ -267,6 +267,20 @@ pub fn facts_response_json(facts: &[QueryFact]) -> Value {
 
 // ---- POST /api/agent/facts ------------------------------------------------
 
+fn facts_order_clause(has_query: bool, has_emb: bool, stale_only: bool) -> &'static str {
+    if has_query {
+        if has_emb {
+            "semantic"
+        } else {
+            "f.observed_at DESC"
+        }
+    } else if stale_only {
+        "f.observed_at ASC"
+    } else {
+        "f.observed_at DESC"
+    }
+}
+
 pub async fn agent_facts(State(st): State<AppState>, headers: HeaderMap, body: Json<Value>) -> Response {
     let ctx = match require_key(&st, &headers) {
         Ok(c) => c,
@@ -283,6 +297,7 @@ pub async fn agent_facts(State(st): State<AppState>, headers: HeaderMap, body: J
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let include_invalidated = body.get("include_invalidated").and_then(|v| v.as_bool()).unwrap_or(false);
+    let stale_only = body.get("stale_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let limit = body
         .get("limit")
         .and_then(|v| v.as_i64())
@@ -335,8 +350,11 @@ pub async fn agent_facts(State(st): State<AppState>, headers: HeaderMap, body: J
         format!("${idx}")
     };
 
-    if !include_invalidated {
+    if !include_invalidated || stale_only {
         conds.push("f.invalidated_at IS NULL".into());
+    }
+    if stale_only {
+        conds.push(format!("f.observed_at < now() - interval '{STALE_INTERVAL}'"));
     }
     // Non-admin scoping: only facts whose project_id belongs to the key's
     // allowlist. project_id NULL (global infra) is admin-only (conservative).
@@ -367,9 +385,9 @@ pub async fn agent_facts(State(st): State<AppState>, headers: HeaderMap, body: J
         (Some(q), None) => {
             let p = ph(&mut binds, &mut idx, Bind::Text(q.clone()));
             conds.push(format!("f.statement ILIKE '%' || {p} || '%'"));
-            "f.observed_at DESC".to_string()
+            facts_order_clause(true, false, stale_only).to_string()
         }
-        _ => "f.observed_at DESC".to_string(),
+        _ => facts_order_clause(false, false, stale_only).to_string(),
     };
 
     let where_clause = if conds.is_empty() { "TRUE".to_string() } else { conds.join("\n  AND ") };
@@ -521,5 +539,13 @@ mod tests {
         assert!(http_503.retryable);
         let http_400 = ReconcileSkip::llm_http_error(400);
         assert!(!http_400.retryable);
+    }
+
+    #[test]
+    fn facts_order_prefers_oldest_when_stale_only_without_query() {
+        assert_eq!(facts_order_clause(false, false, true), "f.observed_at ASC");
+        assert_eq!(facts_order_clause(false, false, false), "f.observed_at DESC");
+        assert_eq!(facts_order_clause(true, false, true), "f.observed_at DESC");
+        assert_eq!(facts_order_clause(true, true, true), "semantic");
     }
 }

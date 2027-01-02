@@ -11,6 +11,7 @@ use write_ops::{agent_delete, agent_write, crawl_route, knowledge_ingest_route, 
 // config-driven (config.rs). Errors are logged (log_err) so 500s are diagnosable.
 mod auth;
 mod config;
+mod db;
 mod scope;
 mod chunker;
 mod ingest;
@@ -41,7 +42,7 @@ use axum::{
 };
 use config::{canonical_project_name, Config};
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::time::Duration;
 use std::sync::Arc;
@@ -658,11 +659,12 @@ async fn main() {
         }
     };
     let port = cfg.port;
-    let pool = PgPoolOptions::new()
-        .max_connections(std::env::var("DB_POOL_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(10))
-        .connect(&cfg.database_url)
-        .await
-        .expect("cannot connect to Postgres");
+    let pool = db::connect_pool_with_retry(
+        &cfg.database_url,
+        std::env::var("DB_POOL_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(10),
+    )
+    .await
+    .expect("cannot connect to Postgres");
 
     let auto_ingest_mins = cfg.auto_ingest_mins;
     let forge_delivery_ttl = Duration::from_secs(cfg.forge_webhook_delivery_ttl_secs);

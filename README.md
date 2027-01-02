@@ -27,13 +27,11 @@ Every kernel in `fang/` consists of `#[total]` functions proved overflow-free an
 | `fang/kurt_path_scope.fg` | 47 | Relative note path validator (blocks absolute paths, `..` traversal, control chars, backslashes) and segment-boundary scope prefix matching |
 | `fang/kurt_transport_policy.fg` | 6 | HTTP status classification, retryability, and outbox-blocking policy (for Rust/Python clients) |
 
-Re-verify and check certificates locally:
+Re-verify and check certificates locally with [Fang-Blood](https://github.com/King4s/fang-blood) (or standalone `fang`):
 
 ```bash
-for m in kurt_brain_kernel kurt_gate kurt_sql_guard kurt_path_scope kurt_transport_policy; do
-  fang check "fang/${m}.fg" --cache --format json
-  fang cert --verify "fang/${m}.cert.json"
-done
+fang-blood cert-bundle fang -o fang/kurt.bundle-cert.json
+fang-blood cert-bundle --verify fang/kurt.bundle-cert.json
 ```
 
 ## Quickstart
@@ -77,7 +75,7 @@ Key endpoints:
 - `POST /api/agent/knowledge/search`
 - `POST /api/agent/write`
 - `POST /api/agent/observe` (returns `persisted`, `reconciliation_skip_reason`, `reconciliation_retryable` alongside `action`/`id`/`superseded`/`reconciliation`)
-- `POST /api/agent/facts`
+- `POST /api/agent/facts` (supports optional `"stale_only": true` for oldest-first stale review)
 - `POST /api/agent/decisions` (compact task decision brief with `version`, `source`, `observed_at`, `stale`, `supersedes`, and `brief_markdown`)
 - `POST /api/agent/brain/capture`
 - `POST /api/agent/brain/recall`

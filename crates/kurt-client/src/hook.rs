@@ -62,6 +62,26 @@ fn current_user() -> String {
 }
 
 fn state_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        let xdg = xdg.trim();
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("kurt-hook");
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(home) = std::env::var("HOME") {
+        let home = home.trim();
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".local").join("state").join("kurt-hook");
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let local = local.trim();
+        if !local.is_empty() {
+            return PathBuf::from(local).join("kurt-hook");
+        }
+    }
     std::env::temp_dir().join(format!("kurt-hook-state-{}", sanitize_key(&current_user())))
 }
 
@@ -339,9 +359,12 @@ mod tests {
     }
 
     #[test]
-    fn state_dir_is_scoped_to_user() {
+    fn state_dir_prefers_persistent_location_or_user_scoped_tmp() {
         let dir = state_dir();
-        let name = dir.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with("kurt-hook-state-"));
+        let path_str = dir.to_string_lossy();
+        assert!(
+            path_str.ends_with("kurt-hook") || path_str.contains("kurt-hook-state-"),
+            "unexpected state dir: {path_str}"
+        );
     }
 }
